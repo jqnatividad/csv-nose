@@ -1384,9 +1384,10 @@ fn quote_evidence_score_with_data(
 /// transitive and could chain through successive close scores to a candidate
 /// far below the top.
 ///
-/// Candidates that parse to a single field are left out when a candidate with
-/// a different delimiter parses to more than [`HIGH_FIELD_COUNT`] fields with
-/// rarely changing width.
+/// When some candidates parse to more than [`HIGH_FIELD_COUNT`] fields with
+/// rarely changing width, candidates whose modal width is one field are left
+/// out, unless their delimiter is among those wide candidates' delimiters and
+/// they parse to exactly one field on every record.
 pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
     let positive = || scores.iter().filter(|s| s.gamma > 0.0);
     let preference = |s: &DialectScore| {
@@ -1409,9 +1410,10 @@ pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
     // widths, marked the real delimiter down (#72).
     //
     // A one-field parse with the *same* delimiter as a wide steady parse is
-    // different: there quoting has merged the wide parse back into one field
-    // (every row one quoted value full of commas), which is a legitimate
-    // reading left to the scores.
+    // different when it is one field on every record: there quoting has
+    // merged the wide parse back into one field (every row one quoted value
+    // full of commas), which is a legitimate reading left to the scores. A
+    // ragged one, whose quotes fold some rows together, gets no exemption.
     let mut wide_steady = [false; 256];
     for s in positive().filter(|s| s.num_fields > HIGH_FIELD_COUNT && s.rare_width_changes) {
         wide_steady[s.dialect.delimiter as usize] = true;
@@ -1419,7 +1421,9 @@ pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
     let any_wide_steady = wide_steady.contains(&true);
     let eligible = || {
         positive().filter(move |s| {
-            s.num_fields > 1 || !any_wide_steady || wide_steady[s.dialect.delimiter as usize]
+            s.num_fields > 1
+                || !any_wide_steady
+                || (wide_steady[s.dialect.delimiter as usize] && s.is_uniform)
         })
     };
 
