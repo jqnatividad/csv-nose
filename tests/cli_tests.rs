@@ -129,3 +129,30 @@ fn text_output_reports_encoding() {
         "text output should report a UTF-8 file as UTF-8"
     );
 }
+
+fn run_failing(args: &[&str]) -> String {
+    let output = Command::new(BIN).args(args).output().expect("run csv-nose");
+    assert!(!output.status.success(), "csv-nose unexpectedly succeeded");
+    String::from_utf8(output.stderr).expect("stderr is UTF-8")
+}
+
+#[test]
+fn non_ascii_delimiter_and_quote_are_rejected() {
+    let file = fixture(UTF8);
+    let path = file.path().to_str().unwrap();
+
+    for args in [["-d", "€"], ["-q", "«"], ["-q", "ab"]] {
+        let stderr = run_failing(&[args[0], args[1], path]);
+        assert!(stderr.contains("single ASCII character"), "{stderr}");
+    }
+}
+
+#[test]
+fn forced_quote_none_is_honoured_without_forced_delimiter() {
+    let file = fixture(b"name,note\n\"alice\",\"x\"\n\"bob\",\"y\"\n");
+    let path = file.path().to_str().unwrap();
+
+    let out = run(&["-q", "none", "-f", "json", path]);
+    let json: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
+    assert!(json["dialect"]["quote"].is_null(), "{out}");
+}

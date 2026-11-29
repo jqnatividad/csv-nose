@@ -12,7 +12,7 @@ use crate::field_type::Type;
 use crate::metadata::{Dialect, Header, Metadata, Quote};
 use crate::sample::{DatePreference, SampleSize};
 use crate::tum::potential_dialects::{
-    PotentialDialect, detect_line_terminator, generate_dialects_with_terminator,
+    DELIMITERS, QUOTES, detect_line_terminator, generate_dialects,
 };
 use crate::tum::score::{DialectScore, find_best_dialect, score_all_dialects_with_best_table};
 use crate::tum::table::{Table, parse_table};
@@ -125,23 +125,16 @@ impl Sniffer {
         // Detect line terminator first to reduce search space
         let line_terminator = detect_line_terminator(data);
 
-        // Generate potential dialects
-        let dialects = self.forced_delimiter.map_or_else(
-            || generate_dialects_with_terminator(line_terminator),
-            |delim| {
-                // If delimiter is forced, only test that delimiter with different quotes
-                let quotes = if let Some(q) = self.forced_quote {
-                    vec![q]
-                } else {
-                    vec![Quote::Some(b'"'), Quote::Some(b'\''), Quote::None]
-                };
-
-                quotes
-                    .into_iter()
-                    .map(|q| PotentialDialect::new(delim, q, line_terminator))
-                    .collect()
-            },
-        );
+        // Generate potential dialects, restricted to any forced delimiter/quote
+        let delimiters = self
+            .forced_delimiter
+            .as_ref()
+            .map_or(DELIMITERS, std::slice::from_ref);
+        let quotes = self
+            .forced_quote
+            .as_ref()
+            .map_or(QUOTES, std::slice::from_ref);
+        let dialects = generate_dialects(delimiters, quotes, line_terminator);
         // Determine max rows for scoring
         let max_rows = match self.sample_size {
             SampleSize::Records(n) => n,
@@ -297,15 +290,22 @@ impl Sniffer {
         // Detect header on the effective rows (pass total_preamble_rows for Header metadata)
         let header = detect_header(effective_rows, total_preamble_rows);
 
-        // Get field names from the effective rows (first row after structural preamble)
-        let fields = if header.has_header_row && !effective_rows.is_empty() {
-            effective_rows[0].clone()
-        } else {
-            // Generate field names
-            (0..score.num_fields)
-                .map(|i| format!("field_{}", i + 1))
-                .collect()
-        };
+        // `fields`, `types` and `num_fields` share one width: the wider of the
+        // header row and the modal field count of the selected parse. Every
+        // header name is kept, and a short header is padded with generated names.
+        let header_row = effective_rows
+            .first()
+            .filter(|_| header.has_header_row)
+            .map_or(&[][..], Vec::as_slice);
+        let num_fields = score.num_fields.max(header_row.len());
+        let fields = (0..num_fields)
+            .map(|i| {
+                header_row
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("field_{}", i + 1))
+            })
+            .collect();
 
         // Skip header row for type inference if present
         let data_start = if header.has_header_row && effective_rows.len() > 1 {
@@ -313,10 +313,9 @@ impl Sniffer {
         } else {
             preamble_skip
         };
-        let (num_cols, _) = Table::compute_modal_field_count(&table.field_counts[data_start..]);
 
         // Infer types for each column
-        let types = infer_column_types(&table.rows[data_start..], num_cols);
+        let types = infer_column_types(&table.rows[data_start..], num_fields);
 
         // Build dialect
         let dialect = Dialect {
@@ -334,7 +333,7 @@ impl Sniffer {
             dialect,
             encoding,
             avg_record_len,
-            score.num_fields,
+            num_fields,
             fields,
             types,
         ))

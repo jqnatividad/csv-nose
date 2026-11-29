@@ -279,7 +279,7 @@ fn all_modal_window(table: &Table) -> Option<(usize, usize)> {
     let n = fc.len();
     let modal = table.modal_field_count();
 
-    // Cheap rejects first: this runs for all 33 candidates on a rayon hot path.
+    // Cheap rejects first: this runs for all 30 candidates on a rayon hot path.
     if n < PREAMBLE_MIN_ROWS || modal < 2 {
         return None;
     }
@@ -495,7 +495,6 @@ fn compute_gamma(
             }
         }
         b'&' => 0.60, // Ampersand - very rare
-        0xA7 => 0.78, // Section sign (§) - rare but legitimate delimiter
         b'/' => 0.65, // Forward slash - rare, often in paths/dates
         _ => 0.70,    // Unknown - penalty
     };
@@ -690,7 +689,7 @@ fn min_trusted_boundary_modal(data: &[u8]) -> Option<usize> {
 ///    field — a byte that can never be selected as the delimiter (e.g. `:`, which
 ///    is excluded because it appears in timestamps) must never demote a real
 ///    candidate. Among candidates, a common delimiter (`,` `;` `\t` `|`) is always
-///    trusted; a content-prone one (space `/` `#` `&` `^` `~` `§`) is trusted only
+///    trusted; a content-prone one (space `/` `#` `&` `^` `~`) is trusted only
 ///    when it shows consistent row structure (`separator_is_structural`), i.e. it
 ///    parses to a uniform field count and is therefore plausibly the real column
 ///    delimiter. This recognizes genuinely quoted fields after a content-prone
@@ -1295,69 +1294,37 @@ fn quote_evidence_score_with_data(
 
 /// Find the best scoring dialect from a list.
 ///
-/// When dialects have similar scores, this function prefers:
+/// Every candidate whose gamma is within 5% of the top gamma
+/// (`gamma / top > 0.95`) is a contender; among contenders this prefers:
 /// 1. Common delimiters (comma, semicolon, tab) over rare ones (space, #, &)
 /// 2. Dialects with Quote::Some(b'"') over Quote::None (standard default)
 /// 3. Dialects with Quote::Some(b'"') over Quote::Some(b'\'')
+/// 4. Higher gamma
+///
+/// The window is anchored to the top score so the result is independent of
+/// candidate order; a pairwise "within 5%" comparison is not transitive and
+/// could chain through successive close scores to a candidate far below the
+/// top.
 pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
-    // First, check if all dialects result in single-field tables
-    // In that case, prefer comma as the default delimiter
-    let all_single_field = scores
-        .iter()
-        .filter(|s| s.gamma > 0.0)
-        .all(|s| s.num_fields <= 1);
+    let positive = || scores.iter().filter(|s| s.gamma > 0.0);
+    let preference = |s: &DialectScore| {
+        (
+            delimiter_priority(s.dialect.delimiter),
+            quote_priority(s.dialect.quote),
+        )
+    };
 
-    scores.iter().filter(|s| s.gamma > 0.0).max_by(|a, b| {
-        // If scores are very close (within 5%, score_ratio > 0.95), use delimiter and quote preference
-        let score_ratio = if a.gamma > b.gamma {
-            b.gamma / a.gamma
-        } else {
-            a.gamma / b.gamma
-        };
+    // If every dialect yields a single-field table, the scores say nothing
+    // about the delimiter: fall back to the most common delimiter and quote.
+    if positive().all(|s| s.num_fields <= 1) {
+        return positive().max_by_key(|s| preference(s));
+    }
 
-        // For single-field tables, prefer comma delimiter and double-quote
-        if all_single_field {
-            let a_delim_priority = delimiter_priority(a.dialect.delimiter);
-            let b_delim_priority = delimiter_priority(b.dialect.delimiter);
-
-            match a_delim_priority.cmp(&b_delim_priority) {
-                std::cmp::Ordering::Equal => {
-                    // Same delimiter priority, use quote preference
-                    let a_quote_priority = quote_priority(a.dialect.quote);
-                    let b_quote_priority = quote_priority(b.dialect.quote);
-                    return a_quote_priority.cmp(&b_quote_priority);
-                }
-                other => return other,
-            }
-        }
-
-        if score_ratio > 0.95 {
-            // Scores are close, use delimiter priority first, then quote priority
-            let a_delim_priority = delimiter_priority(a.dialect.delimiter);
-            let b_delim_priority = delimiter_priority(b.dialect.delimiter);
-
-            match a_delim_priority.cmp(&b_delim_priority) {
-                std::cmp::Ordering::Equal => {
-                    // Delimiters have same priority, check quotes
-                    let a_quote_priority = quote_priority(a.dialect.quote);
-                    let b_quote_priority = quote_priority(b.dialect.quote);
-
-                    match a_quote_priority.cmp(&b_quote_priority) {
-                        std::cmp::Ordering::Equal => a
-                            .gamma
-                            .partial_cmp(&b.gamma)
-                            .unwrap_or(std::cmp::Ordering::Equal),
-                        other => other,
-                    }
-                }
-                other => other,
-            }
-        } else {
-            // Scores are different enough, use gamma directly
-            a.gamma
-                .partial_cmp(&b.gamma)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }
+    let top = positive().map(|s| s.gamma).fold(0.0_f64, f64::max);
+    positive().filter(|s| s.gamma / top > 0.95).max_by(|a, b| {
+        preference(a)
+            .cmp(&preference(b))
+            .then_with(|| a.gamma.total_cmp(&b.gamma))
     })
 }
 
@@ -1374,7 +1341,6 @@ const fn delimiter_priority(delimiter: u8) -> u8 {
         b':' => 4, // Colon - sometimes used, but also appears in timestamps
         b'^' => 3, // Caret - rare
         b'~' => 3, // Tilde - rare
-        0xA7 => 2, // Section sign (§) - rare
         b'/' => 2, // Forward slash - rare
         b' ' => 2, // Space - very rare as delimiter, often appears in text
         b'#' => 1, // Hash - very rare, often used for comments
@@ -1571,6 +1537,28 @@ mod tests {
         let best = find_best_dialect(&scores).unwrap();
 
         assert_eq!(best.dialect.delimiter, b',');
+    }
+
+    #[test]
+    fn test_tiebreak_window_is_anchored_to_top_score() {
+        let score = |delimiter: u8, gamma: f64| {
+            let mut s = DialectScore::zero(PotentialDialect::new(
+                delimiter,
+                Quote::Some(b'"'),
+                LineTerminator::LF,
+            ));
+            s.gamma = gamma;
+            s.num_fields = 3;
+            s
+        };
+        // Each neighbour is within 5% of the next, but `,` is 8% below the top.
+        // A pairwise comparison chains \t -> ; -> , ; the anchored window
+        // admits only \t and ;, and `;` wins on delimiter priority.
+        let scores = vec![score(b'\t', 1.00), score(b';', 0.96), score(b',', 0.92)];
+
+        let best = find_best_dialect(&scores).unwrap();
+
+        assert_eq!(best.dialect.delimiter, b';');
     }
 
     #[test]

@@ -36,7 +36,6 @@ csv-nose is biased toward common delimiters (`,`, `;`, `\t`) to improve accuracy
 **Other rare delimiters**:
 - Ampersand (`&`): 0.60 penalty
 - Forward slash (`/`): 0.65 penalty
-- Section sign (`§`): 0.78 penalty
 - Caret (`^`) and tilde (`~`): 0.80 penalty
 - Colon (`:`): 0.90 penalty (often appears in timestamps)
 
@@ -157,12 +156,11 @@ These files have ambiguous structure where multiple dialects produce similar uni
 | `\|` | 0.98 | 8 (ties with `\t`) |
 | `:` | 0.90 | 4 |
 | `^` `~` | 0.80 | 3 |
-| `§` | 0.78 | 2 |
 | ` ` (space) | 0.75 (0.45 if < 5 rows) | 2 |
 | `/` | 0.65 | 2 |
 | `#` `&` | 0.60 | 1 |
 
-When scores are within 5%, delimiter priority is used as a tiebreaker.
+When scores are within 5% of the top score, delimiter priority is used as a tiebreaker.
 
 ### Delimiters Inside Quoted Fields
 

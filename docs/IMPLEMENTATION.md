@@ -15,9 +15,9 @@ The entry point is `Sniffer::sniff_bytes` in `src/sniffer.rs`. The pipeline is:
 1. **Encoding detection + transcoding** — detect character encoding and transcode to UTF-8 if necessary; strip BOM
 2. **Comment preamble stripping** — skip leading lines starting with `#` (with optional leading whitespace); count skipped rows
 3. **Line terminator detection** — detect LF / CRLF / CR from the data (once, not per dialect)
-4. **Dialect candidate generation** — 11 delimiters × 3 quote chars = 33 candidates, all sharing the detected line terminator (`src/tum/potential_dialects.rs`)
+4. **Dialect candidate generation** — 10 delimiters × 3 quote chars = 30 candidates, all sharing the detected line terminator (`src/tum/potential_dialects.rs`)
 5. **Line ending normalization** — normalize to LF once before parallel scoring (zero-copy for LF files via `Cow::Borrowed`)
-6. **Parallel dialect scoring** — score all 33 candidates via `rayon::par_iter` with thread-local `TypeScoreBuffers` (`src/tum/score.rs::score_all_dialects_with_best_table`)
+6. **Parallel dialect scoring** — score all 30 candidates via `rayon::par_iter` with thread-local `TypeScoreBuffers` (`src/tum/score.rs::score_all_dialects_with_best_table`)
 7. **Best dialect selection** — `find_best_dialect` picks the winner with delimiter/quote priority tiebreaking
 8. **Structural preamble detection** — identify non-data rows at the start using field count consistency
 9. **Header detection** — multi-criterion heuristic scoring on the effective table
@@ -178,7 +178,6 @@ Then multiplied by `quote_multiplier` (0.90–2.2×) from quote evidence scoring
 | `\|` | 0.98 | — |
 | `:` | 0.90 | — *(vestigial — `:` is excluded from candidates; see Section 9)* |
 | `^` `~` | 0.80 | — |
-| `§` (0xA7) | 0.78 | — |
 | ` ` | 0.75 | — |
 | `/` | 0.65 | — |
 | `#` | 0.60 | relaxed to 0.85 when ≥3 fields AND ≥50 rows |
@@ -249,9 +248,9 @@ Applied after the base quote multiplier in `score_dialect_with_normalized_data`:
 
 Our `find_best_dialect` (`src/tum/score.rs`):
 
-- Compute `score_ratio = min_gamma / max_gamma` for each pair being compared
-- If `score_ratio > 0.95` (scores within 5%), apply priority ordering:
-  1. Delimiter priority (higher = preferred): `,`=10, `;`=9, `\t`=8, `|`=8, `:`=4 *(vestigial — excluded from candidates)*, `^`=3, `~`=3, `§`=2, `/`=2, ` `=2, `#`=1, `&`=1
+- Every dialect whose gamma is within 5% of the **top** gamma (`gamma / top > 0.95`) is a contender. The window is anchored to the top score rather than applied pairwise: a pairwise "within 5%" comparison is not transitive and could chain through successive close scores to a candidate far below the top
+- Among contenders, apply priority ordering:
+  1. Delimiter priority (higher = preferred): `,`=10, `;`=9, `\t`=8, `|`=8, `:`=4 *(vestigial — excluded from candidates)*, `^`=3, `~`=3, `/`=2, ` `=2, `#`=1, `&`=1
   2. Quote priority (higher = preferred): `"`=3, `'`=2, `None`=1
   3. If both priorities tie, use raw gamma
 - If all non-zero dialects produce single-field tables, apply priority ordering regardless of score gap (fallback for files that can't be parsed with any delimiter)
@@ -303,12 +302,12 @@ Our candidates (`src/tum/potential_dialects.rs`):
 
 | Category | Values |
 |----------|--------|
-| Delimiters (11) | `,` `;` `\t` `\|` ` ` `^` `~` `#` `&` `§` `/` |
+| Delimiters (10) | `,` `;` `\t` `\|` ` ` `^` `~` `#` `&` `/` |
 | Quote chars (3) | `"` `'` `None` |
 | Line terminators | 1 per file (detected once, not iterated) |
-| **Total candidates** | **33** |
+| **Total candidates** | **30** |
 
-Additional delimiters compared to paper: `#` (scientific/hash-delimited data), `§` (section sign, used in some European data formats), `/` (path-like delimiters), `^`, `~`.
+Additional delimiters compared to paper: `#` (scientific/hash-delimited data), `/` (path-like delimiters), `^`, `~`. Only ASCII delimiters are candidates: input is transcoded to UTF-8 and the `csv` reader splits on a single byte, so a non-ASCII delimiter such as `§` (two bytes in UTF-8) cannot be parsed.
 
 Note: `:` (colon) is intentionally excluded from candidates despite appearing in `delimiter_priority` — it commonly appears in timestamp values and causes too many false positives.
 
@@ -318,7 +317,7 @@ Note: `:` (colon) is intentionally excluded from candidates despite appearing in
 
 Not described in the paper. Implemented to handle bulk sniffing efficiently:
 
-- **Parallel scoring**: `rayon::par_iter` over all 33 candidates; each rayon worker thread owns a `TypeScoreBuffers` instance via `thread_local!` to avoid per-call heap allocation
+- **Parallel scoring**: `rayon::par_iter` over all 30 candidates; each rayon worker thread owns a `TypeScoreBuffers` instance via `thread_local!` to avoid per-call heap allocation
 - **Zero-copy normalization**: `normalize_line_endings` returns `Cow::Borrowed` for LF files (most common case)
 - **Single-pass boundary counting**: `QuoteBoundaryCounts::new` scans data once for all delimiters using a 256-entry lookup table
 - **Reused best table**: the parsed table for the winning dialect is passed through to preamble detection and metadata building, avoiding a redundant re-parse
@@ -334,10 +333,10 @@ Not described in the paper. Implemented to handle bulk sniffing efficiently:
 | Type score λ | Global `(ΣSᵢ)²/(100·k²)`, binary S | Per-column max-type consistency, NULL-excluded |
 | Gamma formula | `(τ₀/Δ + 1/(τ₁+n))·Σλᵢ` | Weighted sum with multiplicative penalties |
 | Quote detection | Not described | Layered density + boundary evidence multiplier |
-| Tiebreaking | Highest score wins | Delimiter + quote priority within 5% score band |
+| Tiebreaking | Highest score wins | Delimiter + quote priority within 5% of the top score |
 | Preamble | Not detailed | Two-phase: comment lines + structural field-count analysis |
 | Header | "Treat as a record" | Multi-criterion weighted heuristic |
-| Delimiter set | `, ; TAB \| SPACE` (5) | 11 delimiters including `# § / ^ ~` |
+| Delimiter set | `, ; TAB \| SPACE` (5) | 10 delimiters including `# / ^ ~` |
 | Pattern score | Not present | Type specificity score (0.1× weight in gamma) |
 | Sample size | Threshold Δ parameter | `SampleSize::{Records(n), Bytes(n), All}` |
 | Parallel scoring | Not described | Rayon par_iter + thread-local type score buffers |
