@@ -394,9 +394,11 @@ fn test_mixed_types_column() {
 
 #[test]
 fn test_large_quoted_sample_with_semicolons_only_inside_quotes() {
-    // Big enough for parallel table freeing (>= 16,384 rows), with `;` only
-    // inside quoted fields so the quoted-delimiter demotion runs on the
-    // shared double-quote statistics.
+    // Big enough for parallel table freeing (>= 16,384 rows), with `"` and a
+    // `;` that only occurs inside quoted fields, so the shared double-quote
+    // statistics are computed and consulted. Comma wins here with or without
+    // the quoted-delimiter demotion, which has its own unit tests in
+    // `tum::score`; this test does not check the demotion itself.
     let mut data = String::from("id,name,note\n");
     for i in 0..20_000 {
         data.push_str(&format!("{i},\"name {i}\",\"a;b;c {i}\"\n"));
