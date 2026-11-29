@@ -253,6 +253,7 @@ Our `find_best_dialect` (`src/tum/score.rs`):
   1. Delimiter priority (higher = preferred): `,`=10, `;`=9, `\t`=8, `|`=8, `:`=4 *(vestigial — excluded from candidates)*, `^`=3, `~`=3, `/`=2, ` `=2, `#`=1, `&`=1
   2. Quote priority (higher = preferred): `"`=3, `'`=2, `None`=1
   3. If both priorities tie, use raw gamma
+  4. On a complete tie, the later candidate wins (candidate order is the final tiebreaker)
 - If all non-zero dialects produce single-field tables, apply priority ordering regardless of score gap (fallback for files that can't be parsed with any delimiter)
 
 ---

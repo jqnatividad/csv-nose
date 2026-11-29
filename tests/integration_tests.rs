@@ -488,3 +488,17 @@ fn test_long_header_keeps_every_name() {
     assert_eq!(metadata.num_fields, 4);
     assert_eq!(metadata.types.len(), 4);
 }
+
+#[test]
+fn test_header_does_not_decide_data_width_tie() {
+    // Data rows tie between 2 and 3 wide; counting the 2-wide header would
+    // tip the modal width to 2 and drop the third column.
+    let mut sniffer = Sniffer::new();
+    sniffer.delimiter(b',');
+    let metadata = sniffer.sniff_bytes(b"id,name\n1,2\n3,4,5\n").unwrap();
+
+    assert!(metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.fields, vec!["id", "name", "field_3"]);
+    assert_eq!(metadata.types, vec![Type::Unsigned; 3]);
+    assert_eq!(metadata.num_fields, 3);
+}
