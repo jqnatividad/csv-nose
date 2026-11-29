@@ -12,7 +12,7 @@ This document describes the implementation pipeline, where we follow the paper c
 
 The entry point is `Sniffer::sniff_bytes` in `src/sniffer.rs`. The pipeline is:
 
-1. **Sample reading** (`sniff_path` / `sniff_reader`; `sniff_bytes` takes its input as given) — read `SampleSize::Records(n)`, `Bytes(n)` or `All`. When the sample stops mid-input, the record cut off at its end (everything after the last line break) is dropped so it is not scored as a short row (#75); the buffer is kept as is if that would drop more than half of it, or for UTF-16 input
+1. **Sample reading** (`sniff_path` / `sniff_reader`; `sniff_bytes` takes its input as given) — read `SampleSize::Records(n)`, `Bytes(n)` or `All`. For `Bytes` and `Records`, when more input is known to follow, everything after the last raw CR or LF is dropped, so the record cut off at the end is not scored as a short row (#75). The buffer is kept as is when it has no line break, when the trim would remove more than half of it, or for UTF-16 input. The cut is at a raw line break, so a cut inside a multiline quoted field still leaves part of that record. `All` is not trimmed, even when it stops at its 1 GiB cap
 2. **Encoding detection + transcoding** — detect character encoding and transcode to UTF-8 if necessary; strip BOM
 3. **Comment preamble stripping** — skip leading lines starting with `#` (with optional leading whitespace); count skipped rows
 4. **Line terminator detection** — detect LF / CRLF / CR from the data (once, not per dialect)
@@ -69,9 +69,11 @@ Implementation: `src/tum/uniformity.rs::calculate_tau_1`
 **Not in the paper.** Before τ₀ and τ₁ are computed, `all_modal_window` (`src/tum/score.rs`) looks for a non-tabular leading block. It discards at most one short trailing row, takes the longest run of modal-width rows at the end, and treats everything before it as the block. If that block passes every guard, both scores are set to exactly 1.0, because every row in the window has the modal width. The guards:
 
 - the table has at least 8 rows and a modal width of at least 2;
-- at least 2 and at most 25% of the rows are discarded;
-- every discarded row has at least 1 field and under 25% of the modal width;
+- the leading block has at least 2 rows and at most 25% of all rows;
+- every leading row has at least 1 field and at most 25% of the modal width;
 - at least 5 rows remain in the window.
+
+A final row narrower than the modal width (e.g. a record cut off by the sample) is left out of the window separately and does not count toward the leading block.
 
 This lets a candidate whose only field-count variance comes from metadata lines above a real table (e.g. `$$section` / `key=[...]`) score as uniform. It is separate from the reported structural preamble (Section 7), which runs once on the winning dialect.
 
@@ -253,7 +255,7 @@ Applied after the base quote multiplier in `score_dialect_with_normalized_data`:
 
 3. **Comma + ` # ` pattern**: if >90% of rows have ` # ` in the first parsed field AND comma yields exactly 2 fields → apply 0.82× to the comma dialect gamma. This indicates that `#` is the true delimiter and comma splits inside a `#`-delimited field.
 
-4. **Delimiter trapped inside double quotes**: the `csv` reader only treats `"` as a quote when it opens a field, so a delimiter inside a mid-field `"…"` span (e.g. `;` in `a,b,"x;y;z"`) splits it into extra fields. `DquoteStats` counts, once per sniff, how often each byte occurs inside and outside double-quoted spans, and finds the "trusted boundary" separators and their smallest modal field count. A candidate that splits into ≥2 fields is demoted 0.5× when every occurrence of its delimiter is inside a quoted span and a trusted boundary delimiter exists. A common delimiter (`,` `;` `\t` `|`) is demoted only when that boundary delimiter gives strictly fewer fields; a rare one is always demoted. A real delimiter always has occurrences between fields, so it is never demoted.
+4. **Delimiter trapped inside double quotes**: the `csv` reader only treats `"` as a quote when it opens a field, so a delimiter inside a mid-field `"…"` span (e.g. `;` in `a,b,"x;y;z"`) splits it into extra fields. `DquoteStats` scans the sample once per sniff for double-quoted spans, regardless of each candidate's own quote setting, and counts how often each byte occurs inside and outside them. It also picks the trusted boundary delimiters: candidates that appear next to a `"`, and that split at least 80% of non-empty lines into the same field count of 2 or more. A candidate whose parse has ≥2 fields is demoted 0.5× when every occurrence of its delimiter lies inside a span found by that scan and such a boundary delimiter exists. A common delimiter (`,` `;` `\t` `|`) is demoted only when the boundary delimiter's field count is strictly smaller than the candidate's; a rare one is always demoted. Because the scan ignores the candidate's quote setting, a file that really is `;`-delimited without quoting, with rows like `a,"b;c;d"`, is still demoted.
 
 ---
 
