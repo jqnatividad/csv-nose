@@ -1,7 +1,7 @@
 //! Type detection for CSV cells using optimized string operations.
 
 use super::regexes::*;
-use super::table::Table;
+use super::table::{Rows, Table};
 use crate::field_type::Type;
 
 /// Check for NULL-like values using string matching instead of regex.
@@ -210,7 +210,7 @@ pub fn calculate_type_score(table: &Table, buffers: &mut TypeScoreBuffers) -> f6
     buffers.reset(num_cols);
 
     // Single pass through all rows and cells
-    for row in &table.rows {
+    for row in table.rows().iter() {
         for (col_idx, cell) in row.iter().enumerate().take(num_cols) {
             let cell_type = detect_cell_type(cell);
             buffers.col_type_counts[col_idx][cell_type.as_index()] += 1;
@@ -273,7 +273,7 @@ fn compute_consistency_from_counts(type_counts: &[usize; Type::COUNT], total_cel
 /// Rows are processed in parallel chunks and the per-chunk results combined;
 /// this gives the same answer as a sequential scan because `Type::merge` is a
 /// join (associative and commutative, with `NULL` as identity).
-pub fn infer_column_types(rows: &[Vec<String>], num_cols: usize) -> Vec<Type> {
+pub fn infer_column_types(rows: Rows<'_>, num_cols: usize) -> Vec<Type> {
     use rayon::prelude::*;
 
     rows.par_iter()
@@ -282,7 +282,7 @@ pub fn infer_column_types(rows: &[Vec<String>], num_cols: usize) -> Vec<Type> {
         .fold(
             || vec![Type::NULL; num_cols],
             |mut acc, row| {
-                for (merged, cell) in acc.iter_mut().zip(row) {
+                for (merged, cell) in acc.iter_mut().zip(row.iter()) {
                     *merged = merged.merge(detect_cell_type(cell));
                 }
                 acc
@@ -332,8 +332,8 @@ pub fn calculate_pattern_score(table: &Table) -> f64 {
     let mut total_score = 0.0;
     let mut count = 0;
 
-    for row in &table.rows {
-        for cell in row {
+    for row in table.rows().iter() {
+        for cell in row.iter() {
             total_score += pattern_specificity_score(cell);
             count += 1;
         }
@@ -365,28 +365,13 @@ mod tests {
 
     #[test]
     fn test_infer_column_types() {
-        let mut table = Table::new();
-        table.rows = vec![
-            vec![
-                "1".to_string(),
-                "hello".to_string(),
-                "2023-01-01".to_string(),
-            ],
-            vec![
-                "2".to_string(),
-                "world".to_string(),
-                "2023-01-02".to_string(),
-            ],
-            vec![
-                "3".to_string(),
-                "test".to_string(),
-                "2023-01-03".to_string(),
-            ],
-        ];
-        table.field_counts = vec![3, 3, 3];
-        table.update_modal_field_count();
+        let table = Table::from_rows(&[
+            &["1", "hello", "2023-01-01"],
+            &["2", "world", "2023-01-02"],
+            &["3", "test", "2023-01-03"],
+        ]);
 
-        let types = infer_column_types(&table.rows, table.modal_field_count());
+        let types = infer_column_types(table.rows(), table.modal_field_count());
         assert_eq!(types, vec![Type::Unsigned, Type::Text, Type::Date]);
     }
 
@@ -435,7 +420,11 @@ mod tests {
             .num_threads(4)
             .build()
             .unwrap();
-        let parallel = pool.install(|| infer_column_types(&rows, num_cols));
+        let mut table = Table::new();
+        for row in &rows {
+            table.push_row(row.iter().map(String::as_str));
+        }
+        let parallel = pool.install(|| infer_column_types(table.rows(), num_cols));
         assert_eq!(parallel, sequential);
     }
 

@@ -7,10 +7,19 @@ use std::borrow::Cow;
 use std::io::{BufRead, Cursor};
 
 /// A parsed CSV table for analysis.
+///
+/// Cells are stored back to back in one string rather than one `String` per
+/// cell: a large sample parses into millions of cells, and allocating and
+/// freeing each one dominated parse time and memory. Rows are read through
+/// [`Row`] and [`Rows`] views.
 #[derive(Debug, Clone)]
 pub struct Table {
-    /// The rows of the table (each row is a vector of field values).
-    pub rows: Vec<Vec<String>>,
+    /// Every cell's text, back to back.
+    text: String,
+    /// End offset in `text` of each cell, in row order.
+    cell_ends: Vec<usize>,
+    /// Index into `cell_ends` of each row's first cell.
+    row_starts: Vec<usize>,
     /// Number of fields in each row.
     pub field_counts: Vec<usize>,
     /// Cached modal (most common) field count, computed during parsing.
@@ -23,7 +32,9 @@ impl Table {
     /// Create a new empty table.
     pub const fn new() -> Self {
         Self {
-            rows: Vec::new(),
+            text: String::new(),
+            cell_ends: Vec::new(),
+            row_starts: Vec::new(),
             field_counts: Vec::new(),
             cached_modal_field_count: 0,
             cached_modal_field_count_freq: 0,
@@ -33,13 +44,71 @@ impl Table {
     /// Returns true if the table is empty.
     #[inline]
     pub const fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.row_starts.is_empty()
     }
 
     /// Returns the number of rows.
     #[inline]
     pub const fn num_rows(&self) -> usize {
-        self.rows.len()
+        self.row_starts.len()
+    }
+
+    /// Append a row. This is the only way rows enter a table, which keeps
+    /// the cell storage and `field_counts` in step.
+    pub fn push_row<'s>(&mut self, cells: impl IntoIterator<Item = &'s str>) {
+        let first = self.cell_ends.len();
+        self.row_starts.push(first);
+        for cell in cells {
+            self.text.push_str(cell);
+            self.cell_ends.push(self.text.len());
+        }
+        self.field_counts.push(self.cell_ends.len() - first);
+    }
+
+    /// The row at `index`. Panics if out of range, like slice indexing.
+    pub fn row(&self, index: usize) -> Row<'_> {
+        let first = self.row_starts[index];
+        let last = self
+            .row_starts
+            .get(index + 1)
+            .copied()
+            .unwrap_or(self.cell_ends.len());
+        let start = if first == 0 {
+            0
+        } else {
+            self.cell_ends[first - 1]
+        };
+        Row {
+            text: &self.text,
+            cell_ends: &self.cell_ends[first..last],
+            start,
+        }
+    }
+
+    /// All rows.
+    pub fn rows(&self) -> Rows<'_> {
+        self.rows_from(0)
+    }
+
+    /// The rows from `start` to the end (empty if `start` is past the end).
+    pub fn rows_from(&self, start: usize) -> Rows<'_> {
+        let end = self.num_rows();
+        Rows {
+            table: self,
+            start: start.min(end),
+            end,
+        }
+    }
+
+    /// Build a table from literal rows.
+    #[cfg(test)]
+    pub fn from_rows(rows: &[&[&str]]) -> Self {
+        let mut table = Self::new();
+        for row in rows {
+            table.push_row(row.iter().copied());
+        }
+        table.update_modal_field_count();
+        table
     }
 
     /// Returns the modal (most common) field count.
@@ -131,21 +200,93 @@ impl Default for Table {
     }
 }
 
-/// Below this many rows a table is freed on the dropping thread as usual.
-const PARALLEL_DROP_MIN_ROWS: usize = 16_384;
+/// One row of a [`Table`]: a borrowed view of its cells.
+#[derive(Debug, Clone, Copy)]
+pub struct Row<'a> {
+    text: &'a str,
+    /// End offset in `text` of each of this row's cells.
+    cell_ends: &'a [usize],
+    /// Offset in `text` where this row's first cell begins.
+    start: usize,
+}
 
-impl Drop for Table {
-    /// Every cell is its own heap allocation, so freeing a large table is
-    /// millions of `free` calls. Run serially on one thread they took ~20% of
-    /// wall time sniffing a 150 MB file with `SampleSize::All`.
-    fn drop(&mut self) {
-        if self.rows.len() >= PARALLEL_DROP_MIN_ROWS {
-            use rayon::prelude::*;
-            std::mem::take(&mut self.rows)
-                .into_par_iter()
-                .with_min_len(4096)
-                .for_each(drop);
-        }
+impl<'a> Row<'a> {
+    /// Number of cells.
+    pub const fn len(&self) -> usize {
+        self.cell_ends.len()
+    }
+
+    /// The cell at `index`, if any.
+    pub fn get(&self, index: usize) -> Option<&'a str> {
+        let end = *self.cell_ends.get(index)?;
+        let begin = if index == 0 {
+            self.start
+        } else {
+            self.cell_ends[index - 1]
+        };
+        Some(&self.text[begin..end])
+    }
+
+    /// The first cell, if any.
+    pub fn first(&self) -> Option<&'a str> {
+        self.get(0)
+    }
+
+    /// The cells, in order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &'a str> + 'a {
+        let text = self.text;
+        let mut begin = self.start;
+        self.cell_ends.iter().map(move |&end| {
+            let cell = &text[begin..end];
+            begin = end;
+            cell
+        })
+    }
+
+    /// The cells as owned strings.
+    #[cfg(test)]
+    pub fn to_vec(self) -> Vec<String> {
+        self.iter().map(str::to_owned).collect()
+    }
+}
+
+/// A contiguous run of rows of a [`Table`].
+#[derive(Debug, Clone, Copy)]
+pub struct Rows<'a> {
+    table: &'a Table,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> Rows<'a> {
+    /// Number of rows.
+    pub const fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    /// The row at `index` within this run, if any.
+    pub fn get(&self, index: usize) -> Option<Row<'a>> {
+        (index < self.len()).then(|| self.table.row(self.start + index))
+    }
+
+    /// The first row, if any.
+    pub fn first(&self) -> Option<Row<'a>> {
+        self.get(0)
+    }
+
+    /// The rows, in order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = Row<'a>> + 'a {
+        let table = self.table;
+        (self.start..self.end).map(move |i| table.row(i))
+    }
+
+    /// The rows as a parallel iterator.
+    pub fn par_iter(&self) -> impl rayon::iter::IndexedParallelIterator<Item = Row<'a>> + 'a {
+        use rayon::prelude::*;
+        let table = self.table;
+        (self.start..self.end)
+            .into_par_iter()
+            .map(move |i| table.row(i))
     }
 }
 
@@ -212,17 +353,9 @@ fn parse_table_impl<D: AsRef<[u8]>>(data: D, dialect: &PotentialDialect, max_row
     let mut record = csv::StringRecord::new();
     let limit = if max_rows == 0 { usize::MAX } else { max_rows };
 
-    while table.rows.len() < limit {
+    while table.num_rows() < limit {
         match reader.read_record(&mut record) {
-            Ok(true) => {
-                let row: Vec<String> = record
-                    .iter()
-                    .map(std::string::ToString::to_string)
-                    .collect();
-                let field_count = row.len();
-                table.rows.push(row);
-                table.field_counts.push(field_count);
-            }
+            Ok(true) => table.push_row(record.iter()),
             Ok(false) => break, // EOF
             Err(_) => break,    // Parse error, stop here
         }
@@ -285,9 +418,7 @@ pub fn parse_table_simple(data: &[u8], dialect: &PotentialDialect, max_rows: usi
         }
 
         let fields = split_line(&line, dialect);
-        let field_count = fields.len();
-        table.rows.push(fields);
-        table.field_counts.push(field_count);
+        table.push_row(fields.iter().map(String::as_str));
     }
 
     // Cache the modal field count for efficient repeated access
@@ -353,7 +484,7 @@ mod tests {
         let table = parse_table(data, &dialect, 0);
         assert_eq!(table.num_rows(), 3);
         assert_eq!(table.field_counts, vec![3, 3, 3]);
-        assert_eq!(table.rows[0], vec!["a", "b", "c"]);
+        assert_eq!(table.row(0).to_vec(), vec!["a", "b", "c"]);
     }
 
     #[test]
@@ -363,7 +494,7 @@ mod tests {
 
         let table = parse_table(data, &dialect, 0);
         assert_eq!(table.num_rows(), 2);
-        assert_eq!(table.rows[0], vec!["a,b", "c", "d"]);
+        assert_eq!(table.row(0).to_vec(), vec!["a,b", "c", "d"]);
     }
 
     #[test]
@@ -372,5 +503,34 @@ mod tests {
         table.field_counts = vec![3, 3, 3, 4, 3];
         table.update_modal_field_count();
         assert_eq!(table.modal_field_count(), 3);
+    }
+
+    #[test]
+    fn test_flat_storage_round_trips_cells() {
+        let rows: &[&[&str]] = &[
+            &["a", "", "c"],          // empty middle cell
+            &[""],                    // a row that is one empty cell
+            &["x", "y", "", ""],      // trailing empty cells
+            &["José", "日本語", "ü"], // multi-byte text
+            &[],                      // a row with no cells
+            &["last"],
+        ];
+        let table = Table::from_rows(rows);
+
+        assert_eq!(table.num_rows(), rows.len());
+        for (i, expected) in rows.iter().enumerate() {
+            let row = table.row(i);
+            assert_eq!(row.len(), table.field_counts[i], "row {i}");
+            assert_eq!(row.to_vec(), *expected, "row {i}");
+            for (j, cell) in expected.iter().enumerate() {
+                assert_eq!(row.get(j), Some(*cell), "row {i} cell {j}");
+            }
+            assert_eq!(row.get(expected.len()), None, "row {i}");
+        }
+
+        let tail = table.rows_from(3);
+        assert_eq!(tail.len(), 3);
+        assert_eq!(tail.first().unwrap().to_vec(), vec!["José", "日本語", "ü"]);
+        assert_eq!(table.rows_from(99).len(), 0);
     }
 }

@@ -334,7 +334,9 @@ Not described in the paper. Implemented to handle bulk sniffing efficiently:
 - **Zero-copy normalization**: `normalize_line_endings` returns `Cow::Borrowed` for LF files (most common case)
 - **Single-pass boundary counting**: `QuoteBoundaryCounts::new` scans data once for all delimiters using a 256-entry lookup table
 - **Reused best table**: the parsed table for the winning dialect is passed through to preamble detection and metadata building, avoiding a redundant re-parse
-- **`Cow<Table>` in build_metadata**: avoids cloning the table in the common no-preamble case
+- **Flat cell storage** (`src/tum/table.rs`): a `Table` keeps every cell back to back in one `String` with a `usize` end offset per cell and a start index per row, read through borrowed `Row`/`Rows` views. Building a table is a handful of allocations instead of one per cell, which roughly halves peak memory on large `--all` samples and makes freeing a table cheap
+- **Row views in build_metadata**: preamble, header and data rows are viewed in place (`Table::rows_from`), never copied
+- **Shared quote statistics**: the double-quote region statistics (`DquoteStats`) and quote-boundary counts depend only on the sample, so they are computed once per sniff, alongside table parsing via `rayon::join`, rather than per candidate
 
 ---
 
