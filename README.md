@@ -15,7 +15,7 @@ Benchmarked against the standard CSVsniffer test suites, **csv-nose is the most 
 
 This implementation of the Table Uniformity Method achieves 99.55%[^3] accuracy on the [W3C-CSVW test suite](https://github.com/w3c/csvw) by:
 
-1. Testing multiple potential dialects (delimiter × quote × line terminator combinations)
+1. Testing multiple potential dialects (10 delimiters × 3 quote characters; the line terminator is detected once)
 2. Scoring each dialect based on table uniformity (consistent field counts)
 3. Scoring based on type detection (consistent data types within columns)
 4. Selecting the dialect with the highest combined gamma score
@@ -146,6 +146,8 @@ csv-nose -b 8192 https://example.com/large.csv
 ```
 
 The HTTP feature uses Range requests when supported by the server to minimize data transfer. If the server doesn't support Range requests, it falls back to downloading and truncating at the sample size limit.
+
+Without `-b`, the CLI fetches an estimated 500 bytes per sampled record (about 50 KB at the default `-n 100`); `--all` fetches the whole file. The fetched bytes are sniffed as they are: unlike a local sample, the record cut off at the end of a partial fetch is not dropped, so on wide files it can occasionally affect the result. Use a larger `-b` or `--all` if a remote result looks wrong.
 
 ## API Compatibility
 
@@ -281,4 +283,4 @@ The name "csv-nose" is a play on words, combining "CSV" (Comma-Separated Values)
 
 ## AI Contributions
 
-Claude Code using Opus 4.5 was used to assist in code generation and documentation. All AI-generated content has been reviewed and edited by human contributors to ensure accuracy and quality.
+Claude Code (several Claude Opus and Sonnet models over the project's history) was used to assist in code generation and documentation. All AI-generated content has been reviewed and edited by human contributors to ensure accuracy and quality.
