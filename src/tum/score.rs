@@ -873,13 +873,13 @@ fn score_dialect_with_normalized_data(
     //       Multiply the combined gamma by 0.55 to offset this inflation.
     // Legitimate space-delimited files start their rows with actual content, not spaces,
     // so their first field is never empty and this penalty never fires.
-    let effective_multiplier = if dialect.delimiter == b' ' && !table.rows.is_empty() {
+    let effective_multiplier = if dialect.delimiter == b' ' && !table.is_empty() {
         let empty_first_count = table
-            .rows
+            .rows()
             .iter()
-            .filter(|row| row.first().is_none_or(|f| f.is_empty()))
+            .filter(|row| row.first().is_none_or(str::is_empty))
             .count();
-        if empty_first_count * 2 > table.rows.len() {
+        if empty_first_count * 2 > table.num_rows() {
             // Cap the quote-evidence boost and fold in a 0.55 base penalty.
             //
             // Threshold rationale:
@@ -908,13 +908,13 @@ fn score_dialect_with_normalized_data(
     // on an incidental comma *inside* a '#'-delimited field (e.g. `city, state`).
     // The space-on-both-sides requirement excludes hex colours (`#FF0000`), CSS IDs
     // (`#header`), and other embedded '#' that are not separator uses.
-    if dialect.delimiter == b',' && score.num_fields == 2 && !table.rows.is_empty() {
+    if dialect.delimiter == b',' && score.num_fields == 2 && !table.is_empty() {
         let hash_sep_count = table
-            .rows
+            .rows()
             .iter()
             .filter(|row| row.first().is_some_and(|f| f.trim_start().contains(" # ")))
             .count();
-        if hash_sep_count * 10 > table.rows.len() * 9 {
+        if hash_sep_count * 10 > table.num_rows() * 9 {
             // More than 90% of rows have ' # ' in field-0: comma is very likely
             // splitting inside '#'-delimited rows.  Apply a strong penalty so that
             // '#' dialects can outscore comma even after singlequote boosts.
@@ -2454,9 +2454,10 @@ mod tests {
 
         let (best_dialect, best_table) = best.expect("best table");
         assert_eq!(best_dialect.delimiter, b',');
+        let rows = |t: &Table| t.rows().iter().map(|r| r.to_vec()).collect::<Vec<_>>();
         assert_eq!(
-            best_table.rows,
-            parse_table_normalized(data, &best_dialect, 0).rows
+            rows(&best_table),
+            rows(&parse_table_normalized(data, &best_dialect, 0))
         );
     }
 }

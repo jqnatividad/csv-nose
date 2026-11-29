@@ -15,7 +15,7 @@ use crate::tum::potential_dialects::{
     DELIMITERS, QUOTES, detect_line_terminator, generate_dialects,
 };
 use crate::tum::score::{DialectScore, find_best_dialect, score_all_dialects_with_best_table};
-use crate::tum::table::{Table, parse_table};
+use crate::tum::table::{Rows, Table, parse_table};
 use crate::tum::type_detection::infer_column_types;
 
 /// Maximum buffer size for `SampleSize::Records` mode (100 MB).
@@ -277,7 +277,7 @@ impl Sniffer {
 
         // A lone "preamble" row is often the header, set aside only because
         // its width differs from the data rows.
-        let header_was_preamble = structural_preamble == 1 && is_header_over_data(&table.rows);
+        let header_was_preamble = structural_preamble == 1 && is_header_over_data(table.rows());
         let structural_preamble = if header_was_preamble {
             0
         } else {
@@ -287,12 +287,12 @@ impl Sniffer {
 
         // View the table without structural preamble as slices, so no rows are
         // copied (comment preamble rows are already stripped from data)
-        let preamble_skip = if structural_preamble > 0 && table.rows.len() > structural_preamble {
+        let preamble_skip = if structural_preamble > 0 && table.num_rows() > structural_preamble {
             structural_preamble
         } else {
             0
         };
-        let effective_rows = &table.rows[preamble_skip..];
+        let effective_rows = table.rows_from(preamble_skip);
 
         // Detect header on the effective rows (pass total_preamble_rows for Header metadata)
         let header = if header_was_preamble {
@@ -301,10 +301,8 @@ impl Sniffer {
             detect_header(effective_rows, total_preamble_rows)
         };
 
-        let header_row = effective_rows
-            .first()
-            .filter(|_| header.has_header_row)
-            .map_or(&[][..], Vec::as_slice);
+        let header_row = effective_rows.first().filter(|_| header.has_header_row);
+        let header_len = header_row.map_or(0, |row| row.len());
 
         // Skip header row for type inference if present
         let data_start = if header.has_header_row && effective_rows.len() > 1 {
@@ -319,18 +317,17 @@ impl Sniffer {
         // widths. Every header name is kept, and a short header is padded with
         // generated names.
         let (data_modal, _) = Table::compute_modal_field_count(&table.field_counts[data_start..]);
-        let num_fields = data_modal.max(header_row.len());
+        let num_fields = data_modal.max(header_len);
         let fields = (0..num_fields)
             .map(|i| {
                 header_row
-                    .get(i)
-                    .cloned()
-                    .unwrap_or_else(|| format!("field_{}", i + 1))
+                    .and_then(|row| row.get(i))
+                    .map_or_else(|| format!("field_{}", i + 1), str::to_owned)
             })
             .collect();
 
         // Infer types for each column
-        let types = infer_column_types(&table.rows[data_start..], num_fields);
+        let types = infer_column_types(table.rows_from(data_start), num_fields);
 
         // Build dialect
         let dialect = Dialect {
@@ -358,14 +355,11 @@ impl Sniffer {
 /// Detect if the first row (after preamble) is likely a header row.
 ///
 /// Optimized: Computes type counts in a single pass without allocating Vecs.
-fn detect_header(rows: &[Vec<String>], preamble_rows: usize) -> Header {
-    if rows.len() < 2 {
+fn detect_header(rows: Rows<'_>, preamble_rows: usize) -> Header {
+    let (Some(first_row), Some(second_row)) = (rows.get(0), rows.get(1)) else {
         // Can't determine header with fewer than two rows
         return Header::new(false, preamble_rows);
-    }
-
-    let first_row = &rows[0];
-    let second_row = &rows[1];
+    };
 
     // Heuristics for header detection:
     // 1. First row has different types than subsequent rows
@@ -405,7 +399,7 @@ fn detect_header(rows: &[Vec<String>], preamble_rows: usize) -> Header {
     // Check 3: No duplicates in first row
     let unique_count = {
         let mut seen = std::collections::HashSet::new();
-        first_row.iter().filter(|s| seen.insert(s.as_str())).count()
+        first_row.iter().filter(|s| seen.insert(*s)).count()
     };
     if unique_count == first_row.len() {
         header_score += 0.5;
@@ -413,16 +407,10 @@ fn detect_header(rows: &[Vec<String>], preamble_rows: usize) -> Header {
     checks += 1;
 
     // Check 4: First row values are shorter (headers tend to be concise)
-    let avg_first_len: f64 = first_row
-        .iter()
-        .map(std::string::String::len)
-        .sum::<usize>() as f64
-        / first_row.len().max(1) as f64;
-    let avg_second_len: f64 = second_row
-        .iter()
-        .map(std::string::String::len)
-        .sum::<usize>() as f64
-        / second_row.len().max(1) as f64;
+    let avg_first_len: f64 =
+        first_row.iter().map(str::len).sum::<usize>() as f64 / first_row.len().max(1) as f64;
+    let avg_second_len: f64 =
+        second_row.iter().map(str::len).sum::<usize>() as f64 / second_row.len().max(1) as f64;
 
     if avg_first_len <= avg_second_len {
         header_score += 0.3;
@@ -584,11 +572,11 @@ fn detect_structural_preamble(table: &crate::tum::table::Table) -> usize {
 /// condition keeps one-field title lines as preamble, the last keeps a title
 /// line above a text header as preamble, and refusing typed cells keeps a
 /// title such as `Results for sample 12, run 3, 2024` as preamble.
-fn is_header_over_data(rows: &[Vec<String>]) -> bool {
-    let [first, next, ..] = rows else {
+fn is_header_over_data(rows: Rows<'_>) -> bool {
+    let (Some(first), Some(next)) = (rows.get(0), rows.get(1)) else {
         return false;
     };
-    let is_typed = |cell: &String| {
+    let is_typed = |cell: &str| {
         let t = crate::tum::type_detection::detect_cell_type(cell);
         t.is_numeric() || t.is_temporal()
     };
@@ -795,33 +783,22 @@ mod tests {
         use crate::tum::table::Table;
 
         // Table with 2 preamble rows (different field counts)
-        let mut table = Table::new();
-        table.rows = vec![
-            vec!["TITLE".to_string()],
-            vec!["".to_string(), "".to_string()],
-            vec!["A".to_string(), "B".to_string(), "C".to_string()],
-            vec!["1".to_string(), "2".to_string(), "3".to_string()],
-            vec!["4".to_string(), "5".to_string(), "6".to_string()],
-        ];
-        table.field_counts = vec![1, 2, 3, 3, 3];
-        table.update_modal_field_count();
+        let table = Table::from_rows(&[
+            &["TITLE"],
+            &["", ""],
+            &["A", "B", "C"],
+            &["1", "2", "3"],
+            &["4", "5", "6"],
+        ]);
+        assert_eq!(table.field_counts, vec![1, 2, 3, 3, 3]);
         assert_eq!(detect_structural_preamble(&table), 2);
 
         // Table with no preamble (uniform field counts)
-        let mut table = Table::new();
-        table.rows = vec![
-            vec!["A".to_string(), "B".to_string(), "C".to_string()],
-            vec!["1".to_string(), "2".to_string(), "3".to_string()],
-        ];
-        table.field_counts = vec![3, 3];
-        table.update_modal_field_count();
+        let table = Table::from_rows(&[&["A", "B", "C"], &["1", "2", "3"]]);
         assert_eq!(detect_structural_preamble(&table), 0);
 
         // Table too small to determine preamble
-        let mut table = Table::new();
-        table.rows = vec![vec!["A".to_string()]];
-        table.field_counts = vec![1];
-        table.update_modal_field_count();
+        let table = Table::from_rows(&[&["A"]]);
         assert_eq!(detect_structural_preamble(&table), 0);
     }
 
