@@ -392,6 +392,26 @@ fn test_mixed_types_column() {
     assert_eq!(metadata.types[0], Type::Text);
 }
 
+#[test]
+fn test_large_quoted_sample_with_semicolons_only_inside_quotes() {
+    // Big enough for parallel table freeing (>= 16,384 rows), with `;` only
+    // inside quoted fields so the quoted-delimiter demotion runs on the
+    // shared double-quote statistics.
+    let mut data = String::from("id,name,note\n");
+    for i in 0..20_000 {
+        data.push_str(&format!("{i},\"name {i}\",\"a;b;c {i}\"\n"));
+    }
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.dialect.delimiter, b',');
+    assert_eq!(metadata.dialect.quote, Quote::Some(b'"'));
+    assert_eq!(metadata.num_fields, 3);
+    assert_eq!(metadata.fields, vec!["id", "name", "note"]);
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always
