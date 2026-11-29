@@ -578,11 +578,8 @@ fn detect_structural_preamble(table: &crate::tum::table::Table) -> usize {
     let Some(start) = table.field_counts.iter().position(|&c| c == modal_count) else {
         return 0;
     };
-    let matching = table
-        .field_counts
-        .iter()
-        .filter(|&&c| c == modal_count)
-        .count();
+    // Every modal-width row is at or after `start`.
+    let matching = table.modal_field_count_freq();
     if matching as f64 / (n - start) as f64 >= 0.8 {
         start
     } else {

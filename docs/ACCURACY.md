@@ -113,8 +113,8 @@ Non-tabular lines above the real table are handled in two places:
   different width from a later, more common one (e.g. `S30out.csv` with
   `--all`: 202 of 303 rows). A non-tabular block
   whose first line happens to have the table's width (e.g. a comma-separated
-  title of the right length) is not detected, and that line is taken as the
-  header. Trim such a block from the input before sniffing.
+  title of the right length) is not detected: that line stays in the table,
+  where the header heuristic may take it as the header. Trim such a block from the input before sniffing.
 
 Comments *interspersed throughout* a file (rather than in a leading block) are
 still treated as data. A file whose comment lines are scattered between data
