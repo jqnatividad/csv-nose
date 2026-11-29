@@ -145,7 +145,7 @@ These files have ambiguous structure where multiple dialects produce similar uni
 - 50-100 fields: 0.80 penalty
 - \>100 fields: 0.50 penalty
 - May indicate splitting on a character that appears frequently in content
-- Not applied when the field count changes on at most 1 in 20 row boundaries. Wrongly split text changes width on most rows; stacked tables of different widths (e.g. `S30out.csv`, `W44out.csv` with `--all`) change it only between blocks, and are already marked down by tau_0 ([#72](https://github.com/jqnatividad/csv-nose/issues/72))
+- The penalty must not hand the win to a one-field parse. Stacked tables of different widths (e.g. `S30out.csv`, `W44out.csv` with `--all`) are already marked down by tau_0, and penalised on top of that they used to lose to the one-field parse of an absent delimiter. So when a candidate parses to more than 50 fields with the width changing on at most 1 in 20 row boundaries, over at least 10 rows, one-field candidates are left out of the selection ([#72](https://github.com/jqnatividad/csv-nose/issues/72))
 
 ## Scoring Algorithm Reference
 

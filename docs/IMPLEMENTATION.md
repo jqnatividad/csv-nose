@@ -159,8 +159,7 @@ raw_score = uniformity_score × 0.5
 
 gamma = raw_score
       × single_field_penalty   # 0.5× if modal_fields == 1
-      × high_field_penalty     # 0.8× if >50 fields; 0.5× if >100 fields; 1.0 if the
-                               # width changes on ≤ 1 in 20 row boundaries (#72)
+      × high_field_penalty     # 0.8× if >50 fields; 0.5× if >100 fields
       × delimiter_penalty      # 0.60–1.0 by delimiter rarity (see table below)
       × small_sample_penalty   # 0.80 if <3 rows; 0.90 if <5 rows; 1.0 otherwise
 ```
@@ -256,6 +255,7 @@ Our `find_best_dialect` (`src/tum/score.rs`):
   3. If both priorities tie, use raw gamma
   4. On a complete tie, the later candidate wins (candidate order is the final tiebreaker)
 - If all non-zero dialects produce single-field tables, apply priority ordering regardless of score gap (fallback for files that can't be parsed with any delimiter)
+- If a candidate parses to more than 50 fields with the width changing on at most 1 in 20 row boundaries, over at least 10 rows, candidates that parse to a single field are left out before the window is computed (#72). Otherwise the high-field penalty, on top of the low tau_0 of stacked tables of different widths, can let the one-field parse of an absent (or barely present) delimiter win
 
 ---
 
