@@ -194,11 +194,20 @@ impl Sniffer {
             Ok(filled)
         }
 
+        // Whether the input continues past what was read. Only called after a
+        // read filled its buffer, so the probe costs one byte at most.
+        fn more_follows<R: Read>(reader: &mut R) -> std::io::Result<bool> {
+            Ok(fill(reader, &mut [0u8; 1])? > 0)
+        }
+
         match self.sample_size {
             SampleSize::Bytes(n) => {
                 let mut buffer = vec![0u8; n];
                 let bytes_read = fill(&mut reader, &mut buffer)?;
                 buffer.truncate(bytes_read);
+                if n > 0 && bytes_read == n && more_follows(&mut reader)? {
+                    drop_cut_record(&mut buffer);
+                }
                 Ok(buffer)
             }
             SampleSize::All => {
@@ -222,6 +231,9 @@ impl Sniffer {
                 let mut buffer = vec![0u8; estimated_size];
                 let bytes_read = fill(&mut reader, &mut buffer)?;
                 buffer.truncate(bytes_read);
+                // Whether the last read filled its buffer, i.e. may have
+                // stopped mid-input.
+                let mut last_read_full = bytes_read == estimated_size;
 
                 // If we filled the estimate, we may not have enough records yet.
                 if bytes_read == estimated_size {
@@ -236,18 +248,20 @@ impl Sniffer {
                         let mut more = vec![0u8; additional];
                         let more_read = fill(&mut reader, &mut more)?;
                         more.truncate(more_read);
+                        last_read_full = more_read == additional;
                         buffer.extend(more);
                     }
                 }
 
-                if buffer.len() >= MAX_RECORDS_BYTES {
-                    let mut probe = [0u8; 1];
-                    if reader.read(&mut probe)? > 0 {
-                        eprintln!(
-                            "warning: Records sample capped at 100 MB; \
-                             sniff result may be approximate for very large inputs"
-                        );
-                    }
+                let cut = last_read_full && more_follows(&mut reader)?;
+                if cut && buffer.len() >= MAX_RECORDS_BYTES {
+                    eprintln!(
+                        "warning: Records sample capped at 100 MB; \
+                         sniff result may be approximate for very large inputs"
+                    );
+                }
+                if cut {
+                    drop_cut_record(&mut buffer);
                 }
 
                 Ok(buffer)
@@ -349,6 +363,28 @@ impl Sniffer {
             fields,
             types,
         ))
+    }
+}
+
+/// Drop the record cut off at the end of a sample that stopped mid-input:
+/// everything after the last line break (#75). The fragment would otherwise
+/// be scored as a short row, adding a width change that can flip the
+/// detected dialect.
+///
+/// Only call this when more input is known to follow, so a complete final
+/// record without a trailing newline is never touched. The buffer is left
+/// alone when it has no line break, when the trim would drop more than half
+/// of it (a single record longer than half the sample), and for UTF-16 input,
+/// where a raw `0A`/`0D` byte may be half of a two-byte code unit.
+fn drop_cut_record(buffer: &mut Vec<u8>) {
+    if buffer.starts_with(&[0xFF, 0xFE]) || buffer.starts_with(&[0xFE, 0xFF]) {
+        return;
+    }
+    if let Some(last_break) = buffer.iter().rposition(|&b| b == b'\n' || b == b'\r') {
+        let keep = last_break + 1;
+        if keep * 2 >= buffer.len() {
+            buffer.truncate(keep);
+        }
     }
 }
 
