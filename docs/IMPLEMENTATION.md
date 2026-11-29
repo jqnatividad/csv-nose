@@ -73,7 +73,7 @@ Implementation: `src/tum/uniformity.rs::calculate_tau_1`
 - every leading row has at least 1 field and at most 25% of the modal width;
 - at least 5 rows remain in the window.
 
-A single short final row (a record cut off by the sample) is left out of the window separately and does not count toward the leading block.
+A final row narrower than the modal width (e.g. a record cut off by the sample) is left out of the window separately and does not count toward the leading block.
 
 This lets a candidate whose only field-count variance comes from metadata lines above a real table (e.g. `$$section` / `key=[...]`) score as uniform. It is separate from the reported structural preamble (Section 7), which runs once on the winning dialect.
 
