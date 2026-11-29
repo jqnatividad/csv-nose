@@ -12,16 +12,17 @@ This document describes the implementation pipeline, where we follow the paper c
 
 The entry point is `Sniffer::sniff_bytes` in `src/sniffer.rs`. The pipeline is:
 
-1. **Encoding detection + transcoding** — detect character encoding and transcode to UTF-8 if necessary; strip BOM
-2. **Comment preamble stripping** — skip leading lines starting with `#` (with optional leading whitespace); count skipped rows
-3. **Line terminator detection** — detect LF / CRLF / CR from the data (once, not per dialect)
-4. **Dialect candidate generation** — 10 delimiters × 3 quote chars = 30 candidates, all sharing the detected line terminator (`src/tum/potential_dialects.rs`)
-5. **Line ending normalization** — normalize to LF once before parallel scoring (zero-copy for LF files via `Cow::Borrowed`)
-6. **Parallel dialect scoring** — score all 30 candidates via `rayon::par_iter` with thread-local `TypeScoreBuffers` (`src/tum/score.rs::score_all_dialects_with_best_table`)
-7. **Best dialect selection** — `find_best_dialect` picks the winner with delimiter/quote priority tiebreaking
-8. **Structural preamble detection** — identify non-data rows at the start using field count consistency
-9. **Header detection** — multi-criterion heuristic scoring on the effective table
-10. **Column type inference** — `infer_column_types` assigns a type to each column
+1. **Sample reading** (`sniff_path` / `sniff_reader`; `sniff_bytes` takes its input as given) — read `SampleSize::Records(n)`, `Bytes(n)` or `All`. When the sample stops mid-input, the record cut off at its end (everything after the last line break) is dropped so it is not scored as a short row (#75); the buffer is kept as is if that would drop more than half of it, or for UTF-16 input
+2. **Encoding detection + transcoding** — detect character encoding and transcode to UTF-8 if necessary; strip BOM
+3. **Comment preamble stripping** — skip leading lines starting with `#` (with optional leading whitespace); count skipped rows
+4. **Line terminator detection** — detect LF / CRLF / CR from the data (once, not per dialect)
+5. **Dialect candidate generation** — 10 delimiters × 3 quote chars = 30 candidates, all sharing the detected line terminator (`src/tum/potential_dialects.rs`)
+6. **Line ending normalization** — normalize to LF once before parallel scoring (zero-copy for LF files via `Cow::Borrowed`)
+7. **Parallel dialect scoring** — score all 30 candidates via `rayon::par_iter` with thread-local `TypeScoreBuffers` (`src/tum/score.rs::score_all_dialects_with_best_table`)
+8. **Best dialect selection** — `find_best_dialect` picks the winner with delimiter/quote priority tiebreaking
+9. **Structural preamble detection** — identify non-data rows at the start using field count consistency
+10. **Header detection** — multi-criterion heuristic scoring on the effective table
+11. **Column type inference** — `infer_column_types` assigns a type to each column
 
 ---
 
@@ -29,7 +30,7 @@ The entry point is `Sniffer::sniff_bytes` in `src/sniffer.rs`. The pipeline is:
 
 ### tau_0 (Consistency)
 
-Matches the paper exactly. Measures whether all rows have the same number of fields.
+Matches the paper's formula. Measures whether all rows have the same number of fields. (When a preamble window applies, τ₀ and τ₁ are set to 1.0 instead; see below.)
 
 ```
 τ₀ = 1 / (1 + 2σ)
@@ -63,6 +64,17 @@ Our formula is a bounded weighted composite, where 1.0 = perfectly uniform:
 
 Implementation: `src/tum/uniformity.rs::calculate_tau_1`
 
+### Preamble window
+
+**Not in the paper.** Before τ₀ and τ₁ are computed, `all_modal_window` (`src/tum/score.rs`) looks for a non-tabular leading block. It discards at most one short trailing row, takes the longest run of modal-width rows at the end, and treats everything before it as the block. If that block passes every guard, both scores are set to exactly 1.0, because every row in the window has the modal width. The guards:
+
+- the table has at least 8 rows and a modal width of at least 2;
+- at least 2 and at most 25% of the rows are discarded;
+- every discarded row has at least 1 field and under 25% of the modal width;
+- at least 5 rows remain in the window.
+
+This lets a candidate whose only field-count variance comes from metadata lines above a real table (e.g. `$$section` / `key=[...]`) score as uniform. It is separate from the reported structural preamble (Section 7), which runs once on the winning dialect.
+
 ---
 
 ## 3. Type Detection
@@ -79,10 +91,11 @@ This is richer than the paper, which uses a binary known/unknown classification 
 2. Unsigned integer — direct digit scan, no regex; limited to 19 digits (fits u64)
 3. Signed integer — direct scan for negative integers; positive integers are caught by Unsigned above
 4. Boolean — exhaustive length-keyed match (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`, `y`/`n`, `t`/`f`)
-5. Float — gated by `.contains('.')` or `.contains('e')` before applying float regex
-6. DateTime — regex match for ISO 8601 and common timestamp formats
-7. Date — regex match for common date formats
-8. Text — fallthrough
+5. Float — gated by `.contains('.')` or `.contains('e')`/`'E'` before applying the float regex
+6. Float with thousands separators — gated by `.contains(',')` or a `.`, then the thousands regex
+7. DateTime — regex match for ISO 8601 and common timestamp formats
+8. Date — regex match for ISO, US and European date formats
+9. Text — fallthrough
 
 The cheap string-operation gates for NULL, integers, and booleans avoid regex overhead on the most common cell types.
 
@@ -160,7 +173,7 @@ raw_score = uniformity_score × 0.5
 gamma = raw_score
       × single_field_penalty   # 0.5× if modal_fields == 1
       × high_field_penalty     # 0.8× if >50 fields; 0.5× if >100 fields
-      × delimiter_penalty      # 0.60–1.0 by delimiter rarity (see table below)
+      × delimiter_penalty      # 0.45–1.0 by delimiter rarity (see table below)
       × small_sample_penalty   # 0.80 if <3 rows; 0.90 if <5 rows; 1.0 otherwise
 ```
 
@@ -178,7 +191,7 @@ Then multiplied by `quote_multiplier` (0.90–2.2×) from quote evidence scoring
 | `\|` | 0.98 | — |
 | `:` | 0.90 | — *(vestigial — `:` is excluded from candidates; see Section 9)* |
 | `^` `~` | 0.80 | — |
-| ` ` | 0.75 | — |
+| ` ` | 0.75 | tightened to 0.45 when the table has fewer than 5 rows |
 | `/` | 0.65 | — |
 | `#` | 0.60 | relaxed to 0.85 when ≥3 fields AND ≥50 rows |
 | `&` | 0.60 | — |
@@ -239,6 +252,8 @@ Applied after the base quote multiplier in `score_dialect_with_normalized_data`:
 2. **Space delimiter + empty first field**: if >50% of rows have an empty first field → cap quote multiplier at 1.05×, then apply 0.55× to the combined gamma. This suppresses the false quote boundary signal from spaces adjacent to quote characters in leading-space-padded row formats.
 
 3. **Comma + ` # ` pattern**: if >90% of rows have ` # ` in the first parsed field AND comma yields exactly 2 fields → apply 0.82× to the comma dialect gamma. This indicates that `#` is the true delimiter and comma splits inside a `#`-delimited field.
+
+4. **Delimiter trapped inside double quotes**: the `csv` reader only treats `"` as a quote when it opens a field, so a delimiter inside a mid-field `"…"` span (e.g. `;` in `a,b,"x;y;z"`) splits it into extra fields. `DquoteStats` counts, once per sniff, how often each byte occurs inside and outside double-quoted spans, and finds the "trusted boundary" separators and their smallest modal field count. A candidate that splits into ≥2 fields is demoted 0.5× when every occurrence of its delimiter is inside a quoted span and a trusted boundary delimiter exists. A common delimiter (`,` `;` `\t` `|`) is demoted only when that boundary delimiter gives strictly fewer fields; a rare one is always demoted. A real delimiter always has occurrences between fields, so it is never demoted.
 
 ---
 
@@ -350,7 +365,7 @@ Not described in the paper. Implemented to handle bulk sniffing efficiently:
 | Gamma formula | `(τ₀/Δ + 1/(τ₁+n))·Σλᵢ` | Weighted sum with multiplicative penalties |
 | Quote detection | Not described | Layered density + boundary evidence multiplier |
 | Tiebreaking | Highest score wins | Delimiter + quote priority within 5% of the top score |
-| Preamble | Not detailed | Two-phase: comment lines + structural field-count analysis |
+| Preamble | Not detailed | Two-phase: comment lines + structural field-count analysis; a guarded leading block is excluded from uniformity scoring |
 | Header | "Treat as a record" | Multi-criterion weighted heuristic |
 | Delimiter set | `, ; TAB \| SPACE` (5) | 10 delimiters including `# / ^ ~` |
 | Pattern score | Not present | Type specificity score (0.1× weight in gamma) |
