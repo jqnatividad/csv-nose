@@ -24,6 +24,12 @@ Prepare a new csv-nose release. Takes an optional version number argument.
 7. Run `cargo package --list` to verify publish contents look correct
 8. Summarize all results and flag any issues before the user publishes
 9. Create a GitHub draft release using `gh release create`:
+   - **First**, before running `gh release create`, ensure the tag exists and is pushed. Create an annotated tag if it doesn't exist locally, then push it:
+     ```
+     git tag -a v{version} -m "v{version}" 2>/dev/null || true
+     git push origin v{version} 2>/dev/null || true
+     ```
+     This handles three cases: tag doesn't exist (creates it), tag exists locally but not remotely (pushes it), tag exists remotely (push rejected by remote is safely ignored via `|| true`). This prevents `gh` from creating a lightweight tag pointing to the wrong commit.
    - Tag: `v{version}`
    - Title: `v{version}`
    - Use `--draft` so the user can review before publishing
@@ -42,11 +48,5 @@ Prepare a new csv-nose release. Takes an optional version number argument.
      - **The heading line is skipped** (`next`, not `print`) since the release title already carries the version, and leading blank lines are trimmed — matching how the published v1.2.0 and earlier release bodies read.
 
      Do NOT use `--generate-notes` (that pulls from PR history, not CHANGELOG).
-   - Before running `gh release create`, ensure the tag exists and is pushed. Create an annotated tag if it doesn't exist locally, then push it:
-     ```
-     git tag -a v{version} -m "v{version}" 2>/dev/null || true
-     git push origin v{version} 2>/dev/null || true
-     ```
-     This handles three cases: tag doesn't exist (creates it), tag exists locally but not remotely (pushes it), tag exists remotely (push rejected by remote is safely ignored via `|| true`). This prevents `gh` from creating a lightweight tag pointing to the wrong commit.
 
 10. **Do NOT run `cargo publish`** — leave that to the user

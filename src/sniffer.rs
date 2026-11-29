@@ -194,10 +194,16 @@ impl Sniffer {
             Ok(filled)
         }
 
-        // Whether the input continues past what was read. Only called after a
-        // read filled its buffer, so the probe costs one byte at most.
-        fn more_follows<R: Read>(reader: &mut R) -> std::io::Result<bool> {
-            Ok(fill(reader, &mut [0u8; 1])? > 0)
+        // The byte after what was read, if the input continues. Only called
+        // after a read filled its buffer, so the probe costs one byte at most.
+        fn next_byte<R: Read>(reader: &mut R) -> std::io::Result<Option<u8>> {
+            let mut next = [0u8; 1];
+            Ok((fill(reader, &mut next)? > 0).then_some(next[0]))
+        }
+        // Whether the sample stopped in the middle of a record. A line break
+        // as the next byte means it already ends on a complete record.
+        fn cut_mid_record(next: Option<u8>) -> bool {
+            next.is_some_and(|b| b != b'\n' && b != b'\r')
         }
 
         match self.sample_size {
@@ -205,7 +211,7 @@ impl Sniffer {
                 let mut buffer = vec![0u8; n];
                 let bytes_read = fill(&mut reader, &mut buffer)?;
                 buffer.truncate(bytes_read);
-                if n > 0 && bytes_read == n && more_follows(&mut reader)? {
+                if n > 0 && bytes_read == n && cut_mid_record(next_byte(&mut reader)?) {
                     drop_cut_record(&mut buffer);
                 }
                 Ok(buffer)
@@ -253,14 +259,18 @@ impl Sniffer {
                     }
                 }
 
-                let cut = last_read_full && more_follows(&mut reader)?;
-                if cut && buffer.len() >= MAX_RECORDS_BYTES {
+                let next = if last_read_full {
+                    next_byte(&mut reader)?
+                } else {
+                    None
+                };
+                if next.is_some() && buffer.len() >= MAX_RECORDS_BYTES {
                     eprintln!(
                         "warning: Records sample capped at 100 MB; \
                          sniff result may be approximate for very large inputs"
                     );
                 }
-                if cut {
+                if cut_mid_record(next) {
                     drop_cut_record(&mut buffer);
                 }
 
@@ -590,8 +600,9 @@ fn detect_structural_preamble(table: &crate::tum::table::Table) -> usize {
 /// Whether the first of `rows`, set aside by [`detect_structural_preamble`]
 /// because its width differs from the data rows, is really the header.
 ///
-/// It must have at least two fields and no numbers or dates, and the next row
-/// must hold one, so that it reads as data rather than as a header. The first
+/// It must have at least two fields, at least one of them non-blank, and no
+/// numbers or dates, and the next row must hold one, so that it reads as data
+/// rather than as a header. A blank row such as ` ,, ` stays preamble. The first
 /// condition keeps one-field title lines as preamble, the last keeps a title
 /// line above a text header as preamble, and refusing typed cells keeps a
 /// title such as `Results for sample 12, run 3, 2024` as preamble.
@@ -604,7 +615,10 @@ fn is_header_over_data(rows: Rows<'_>) -> bool {
         t.is_numeric() || t.is_temporal()
     };
 
-    first.len() >= 2 && !first.iter().any(is_typed) && next.iter().any(is_typed)
+    first.len() >= 2
+        && first.iter().any(|cell| !cell.trim().is_empty())
+        && !first.iter().any(is_typed)
+        && next.iter().any(is_typed)
 }
 
 #[cfg(test)]
@@ -858,6 +872,33 @@ mod tests {
         widths.extend([8; 60]);
         widths.extend([7, 9]);
         assert_eq!(detect_structural_preamble(&table_of_widths(&widths)), 12);
+    }
+
+    #[test]
+    fn test_bytes_sample_ending_at_record_end_keeps_the_record() {
+        // The limit falls just before the `\n` that ends `1,2,3`: that record
+        // is complete and must not be dropped as cut off.
+        let data = b"# exported data\n1,2,3\n4,5,6\n";
+        let mut sniffer = Sniffer::new();
+        sniffer.sample_size(SampleSize::Bytes(21));
+        let metadata = sniffer
+            .sniff_reader(std::io::Cursor::new(&data[..]))
+            .expect("the complete record should be sniffed");
+        assert_eq!(metadata.dialect.delimiter, b',');
+        assert_eq!(metadata.num_fields, 3);
+    }
+
+    #[test]
+    fn test_blank_structural_preamble_row_is_not_promoted_to_header() {
+        let mut data = String::from(" ,, \n");
+        for i in 1..=20 {
+            data.push_str(&format!("{i},{}\n", i * 3));
+        }
+        let mut sniffer = Sniffer::new();
+        sniffer.delimiter(b',');
+        let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+        assert_eq!(metadata.num_fields, 2);
+        assert!(metadata.fields.iter().all(|f| !f.trim().is_empty()));
     }
 
     #[test]
