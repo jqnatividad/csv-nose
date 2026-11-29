@@ -598,6 +598,39 @@ fn test_single_column_of_quoted_comma_lists_stays_one_field() {
     assert_eq!(metadata.num_fields, 1);
 }
 
+#[test]
+fn test_ragged_quote_folding_does_not_beat_stacked_tables() {
+    // Stacked 300- and 2-wide comma tables where literal apostrophes at the
+    // start of every first row and end of every second row let `'` quoting
+    // fold each pair into one field. That parse is one field on most rows
+    // but not all, so it must not be exempted beside the wide comma parse.
+    let block = |width: usize, rows: usize| -> Vec<String> {
+        (0..rows)
+            .map(|r| {
+                let mut cells = vec!["x".to_string(); width];
+                if r % 2 == 0 {
+                    cells[0] = "'x".to_string();
+                } else {
+                    cells[width - 1] = "x'".to_string();
+                }
+                cells.join(",")
+            })
+            .collect()
+    };
+    let mut lines = block(300, 62);
+    lines.extend(block(2, 61));
+    *lines.last_mut().unwrap() = "x,\"x,x\"".to_string();
+    let data = format!("{}\n", lines.join("\n"));
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.dialect.delimiter, b',');
+    assert_eq!(metadata.dialect.quote, Quote::Some(b'"'));
+    assert!(metadata.num_fields > 1);
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always

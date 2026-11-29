@@ -145,7 +145,7 @@ These files have ambiguous structure where multiple dialects produce similar uni
 - 50-100 fields: 0.80 penalty
 - \>100 fields: 0.50 penalty
 - May indicate splitting on a character that appears frequently in content
-- The penalty must not hand the win to a one-field parse. Stacked tables of different widths (e.g. `S30out.csv`, `W44out.csv` with `--all`) are already marked down by tau_0, and penalised on top of that they used to lose to the one-field parse of an absent delimiter. So when a candidate parses to more than 50 fields with the width changing on at most 1 in 20 row boundaries, over at least 10 rows, one-field candidates of other delimiters are left out of the selection ([#72](https://github.com/jqnatividad/csv-nose/issues/72)). A steady narrow parse of another delimiter can still win over a wide stacked table ([#76](https://github.com/jqnatividad/csv-nose/issues/76))
+- The penalty must not hand the win to a one-field parse. Stacked tables of different widths (e.g. `S30out.csv`, `W44out.csv` with `--all`) are already marked down by tau_0, and penalised on top of that they used to lose to the one-field parse of an absent delimiter. So when a candidate parses to more than 50 fields with the width changing on at most 1 in 20 row boundaries, over at least 10 rows, candidates whose modal width is one field are left out of the selection unless their delimiter is among the wide candidates' delimiters and they are one field on every record (quoting merged the wide parse) ([#72](https://github.com/jqnatividad/csv-nose/issues/72)). A steady narrow parse of another delimiter can still win over a wide stacked table ([#76](https://github.com/jqnatividad/csv-nose/issues/76))
 
 ## Scoring Algorithm Reference
 
