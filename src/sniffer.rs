@@ -563,8 +563,11 @@ fn skip_preamble(data: &[u8]) -> (usize, &[u8]) {
 
 /// Detect structural preamble rows using field count consistency analysis.
 ///
-/// Identifies rows at the start that don't match the predominant field count
-/// pattern (metadata rows, empty rows, title rows with different structure).
+/// The preamble is the rows before the first row with the modal field count,
+/// provided at least 80% of the rows from there on have that count.
+/// Otherwise there is no structural preamble: a "preamble" that holds rows of
+/// the table's own width is the table being ragged, and a later start would
+/// claim data rows (#79).
 fn detect_structural_preamble(table: &crate::tum::table::Table) -> usize {
     let n = table.field_counts.len();
     if n < 3 {
@@ -572,32 +575,19 @@ fn detect_structural_preamble(table: &crate::tum::table::Table) -> usize {
     }
 
     let modal_count = table.modal_field_count();
-
-    // Pre-compute suffix counts: for each position i, how many rows from i to end match modal_count
-    // This converts O(n²) scanning to O(n) preprocessing + O(1) lookups
-    let mut matching_suffix = vec![0usize; n];
-    let mut count = 0;
-    for i in (0..n).rev() {
-        if table.field_counts[i] == modal_count {
-            count += 1;
-        }
-        matching_suffix[i] = count;
+    let Some(start) = table.field_counts.iter().position(|&c| c == modal_count) else {
+        return 0;
+    };
+    let matching = table
+        .field_counts
+        .iter()
+        .filter(|&&c| c == modal_count)
+        .count();
+    if matching as f64 / (n - start) as f64 >= 0.8 {
+        start
+    } else {
+        0
     }
-
-    // Find first row where remaining data is 80%+ consistent with modal field count
-    for (i, &field_count) in table.field_counts.iter().enumerate() {
-        if field_count == modal_count {
-            let remaining_len = n - i;
-            let matching = matching_suffix[i];
-            let consistency = matching as f64 / remaining_len as f64;
-
-            if consistency >= 0.8 {
-                return i;
-            }
-        }
-    }
-
-    0
 }
 
 /// Whether the first of `rows`, set aside by [`detect_structural_preamble`]
@@ -836,6 +826,41 @@ mod tests {
         // Table too small to determine preamble
         let table = Table::from_rows(&[&["A"]]);
         assert_eq!(detect_structural_preamble(&table), 0);
+    }
+
+    /// A table whose rows have the given field counts.
+    fn table_of_widths(widths: &[usize]) -> crate::tum::table::Table {
+        let cells = ["x"; 32];
+        let rows: Vec<&[&str]> = widths.iter().map(|&w| &cells[..w]).collect();
+        crate::tum::table::Table::from_rows(&rows)
+    }
+
+    #[test]
+    fn test_structural_preamble_ragged_table_is_not_preamble() {
+        // A ragged parse with the modal width scattered throughout used to
+        // report almost every row as preamble (#79).
+        let widths: Vec<usize> = (0..84).map(|i| [9, 12, 11, 9, 10][i % 5]).collect();
+        assert_eq!(detect_structural_preamble(&table_of_widths(&widths)), 0);
+
+        // Alternating widths, as in `baselog.csv`.
+        let widths: Vec<usize> = (0..72).map(|i| if i % 2 == 0 { 9 } else { 16 }).collect();
+        assert_eq!(detect_structural_preamble(&table_of_widths(&widths)), 0);
+    }
+
+    #[test]
+    fn test_structural_preamble_header_then_junk_is_not_preamble() {
+        // Header, two stray one-field rows, then data (`test052.csv`): the
+        // header has the modal width, so it must not be skipped as preamble.
+        let table = table_of_widths(&[5, 1, 1, 5, 5]);
+        assert_eq!(detect_structural_preamble(&table), 0);
+    }
+
+    #[test]
+    fn test_structural_preamble_leading_rows_are_kept() {
+        let mut widths = vec![1, 1, 2, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+        widths.extend([8; 60]);
+        widths.extend([7, 9]);
+        assert_eq!(detect_structural_preamble(&table_of_widths(&widths)), 12);
     }
 
     #[test]

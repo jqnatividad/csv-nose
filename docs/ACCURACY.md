@@ -104,6 +104,17 @@ Non-tabular lines above the real table are handled in two places:
   escape hatch: at least 2 and at most 25% of rows may be discarded, each
   discarded row must hold under 25% of the modal field count, and at least 5
   rows must survive.
+- **Reported preamble rows** — after the dialect is chosen, the rows before
+  the first row of the most common width are reported as structural preamble,
+  provided at least 80% of the rows from there on have that width; otherwise
+  none are ([#79](https://github.com/jqnatividad/csv-nose/issues/79)). So a
+  reported preamble never contains rows of the table's own width. It can
+  still be most of the sample when the first table of a stacked file has a
+  different width from a later, more common one (e.g. `S30out.csv` with
+  `--all`: 202 of 303 rows). A non-tabular block
+  whose first line happens to have the table's width (e.g. a comma-separated
+  title of the right length) is not detected, and that line is taken as the
+  header. Trim such a block from the input before sniffing.
 
 Comments *interspersed throughout* a file (rather than in a leading block) are
 still treated as data. A file whose comment lines are scattered between data
