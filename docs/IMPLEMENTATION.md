@@ -269,11 +269,11 @@ Strip leading lines that start with `#` (with optional leading whitespace/tabs).
 
 ### Phase 2: Structural preamble (`src/sniffer.rs::detect_structural_preamble`)
 
-After dialect scoring, find the first row from which ≥80% of the remaining rows share the modal field count. Uses an O(n) suffix-count precomputation to avoid O(n²) scanning:
+After dialect scoring, the preamble is the rows before the first row with the modal field count, provided ≥80% of the rows from there on share it; otherwise there is no structural preamble. Allowing a later start would let a ragged table, where the modal width is scattered throughout, claim almost all of its rows as preamble ([#79](https://github.com/jqnatividad/csv-nose/issues/79)):
 
-1. Compute the modal field count for the full table
-2. Precompute `matching_suffix[i]` = number of rows from index i to end that match the modal count
-3. Scan forward; return the first index i where `matching_suffix[i] / (n − i) ≥ 0.80`
+1. Compute the modal field count for the full table, and how many rows have it
+2. Find the first row `i` with the modal count
+3. Return `i` if the modal rows make up ≥ 80% of the `n − i` rows from there on; otherwise return 0
 
 Requires ≥3 rows to attempt detection. The total preamble count reported in metadata is `comment_rows + structural_rows`.
 
