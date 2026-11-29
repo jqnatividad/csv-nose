@@ -290,14 +290,25 @@ impl Sniffer {
         // Detect header on the effective rows (pass total_preamble_rows for Header metadata)
         let header = detect_header(effective_rows, total_preamble_rows);
 
-        // `fields`, `types` and `num_fields` share one width: the wider of the
-        // header row and the modal field count of the selected parse. Every
-        // header name is kept, and a short header is padded with generated names.
         let header_row = effective_rows
             .first()
             .filter(|_| header.has_header_row)
             .map_or(&[][..], Vec::as_slice);
-        let num_fields = score.num_fields.max(header_row.len());
+
+        // Skip header row for type inference if present
+        let data_start = if header.has_header_row && effective_rows.len() > 1 {
+            preamble_skip + 1
+        } else {
+            preamble_skip
+        };
+
+        // `fields`, `types` and `num_fields` share one width: the wider of the
+        // header row and the modal field count of the data rows. The header is
+        // left out of the modal count so it cannot decide a tie between data
+        // widths. Every header name is kept, and a short header is padded with
+        // generated names.
+        let (data_modal, _) = Table::compute_modal_field_count(&table.field_counts[data_start..]);
+        let num_fields = data_modal.max(header_row.len());
         let fields = (0..num_fields)
             .map(|i| {
                 header_row
@@ -306,13 +317,6 @@ impl Sniffer {
                     .unwrap_or_else(|| format!("field_{}", i + 1))
             })
             .collect();
-
-        // Skip header row for type inference if present
-        let data_start = if header.has_header_row && effective_rows.len() > 1 {
-            preamble_skip + 1
-        } else {
-            preamble_skip
-        };
 
         // Infer types for each column
         let types = infer_column_types(&table.rows[data_start..], num_fields);

@@ -1300,11 +1300,13 @@ fn quote_evidence_score_with_data(
 /// 2. Dialects with Quote::Some(b'"') over Quote::None (standard default)
 /// 3. Dialects with Quote::Some(b'"') over Quote::Some(b'\'')
 /// 4. Higher gamma
+/// 5. On a complete tie (e.g. `^` and `~` when neither occurs in the data),
+///    the later candidate in `scores`
 ///
-/// The window is anchored to the top score so the result is independent of
-/// candidate order; a pairwise "within 5%" comparison is not transitive and
-/// could chain through successive close scores to a candidate far below the
-/// top.
+/// The window is anchored to the top score, so which candidates contend does
+/// not depend on their order; a pairwise "within 5%" comparison is not
+/// transitive and could chain through successive close scores to a candidate
+/// far below the top.
 pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
     let positive = || scores.iter().filter(|s| s.gamma > 0.0);
     let preference = |s: &DialectScore| {
