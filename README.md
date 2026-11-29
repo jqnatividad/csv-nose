@@ -1,6 +1,6 @@
 [![Crates.io](https://img.shields.io/crates/v/csv-nose.svg?logo=crates.io)](https://crates.io/crates/csv-nose)
 [![Docs.rs](https://docs.rs/csv-nose/badge.svg)](https://docs.rs/crate/csv-nose)
-![License: AGPL-3.0-or-later](https://img.shields.io/crates/l/csv-nose.svg)
+![License: MIT](https://img.shields.io/crates/l/csv-nose.svg)
 [![DOI](https://zenodo.org/badge/1137017320.svg)](https://doi.org/10.5281/zenodo.18303093)
 
 # csv-nose
@@ -274,7 +274,9 @@ cargo test --test benchmark_accuracy -- --include-ignored --nocapture
 
 Copyright (c) 2026 datHere, Inc.
 
-Licensed under the GNU Affero General Public License v3.0 or later ([LICENSE](LICENSE) or <https://www.gnu.org/licenses/agpl-3.0.html>).
+MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>).
+
+The benchmark annotation files in `tests/data/annotations/` come from [CSVsniffer](https://github.com/ws-garcia/CSVsniffer) and are used under its MIT license ([LICENSE-CSVsniffer](tests/data/annotations/LICENSE-CSVsniffer)).
 
 
 ## Naming
