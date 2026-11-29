@@ -255,7 +255,7 @@ Our `find_best_dialect` (`src/tum/score.rs`):
   3. If both priorities tie, use raw gamma
   4. On a complete tie, the later candidate wins (candidate order is the final tiebreaker)
 - If all non-zero dialects produce single-field tables, apply priority ordering regardless of score gap (fallback for files that can't be parsed with any delimiter)
-- If a candidate parses to more than 50 fields with the width changing on at most 1 in 20 row boundaries, over at least 10 rows, candidates that parse to a single field are left out before the window is computed (#72). Otherwise the high-field penalty, on top of the low tau_0 of stacked tables of different widths, can let the one-field parse of an absent (or barely present) delimiter win
+- If a candidate parses to more than 50 fields with the width changing on at most 1 in 20 row boundaries, over at least 10 rows, candidates of other delimiters that parse to a single field are left out before the window is computed (#72). Otherwise the high-field penalty, on top of the low tau_0 of stacked tables of different widths, can let the one-field parse of an absent (or barely present) delimiter win. A one-field parse with the wide parse's own delimiter stays eligible: there quoting merged the wide parse into one field (e.g. one quoted `"x,x,…"` value per row). A steady narrow parse of another delimiter is not covered (#76)
 
 ---
 

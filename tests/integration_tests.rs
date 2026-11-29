@@ -582,6 +582,22 @@ fn test_two_long_lines_of_prose_stay_one_field() {
     assert_eq!(metadata.num_fields, 1);
 }
 
+#[test]
+fn test_single_column_of_quoted_comma_lists_stays_one_field() {
+    // Each row is one double-quoted value holding 120 comma-separated tokens.
+    // The unquoted comma parse is a wide steady table, but quoting merges it
+    // back into one field, which must stay the answer.
+    let row = format!("\"{}\"", vec!["x"; 120].join(","));
+    let data = format!("{}\n", vec![row; 20].join("\n"));
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.dialect.quote, Quote::Some(b'"'));
+    assert_eq!(metadata.num_fields, 1);
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always
