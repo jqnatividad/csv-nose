@@ -461,6 +461,58 @@ fn test_title_with_numbers_above_headerless_data_stays_preamble() {
     assert_eq!(metadata.num_fields, 2);
 }
 
+// Issue #72: stacked tables of different widths, sniffed whole, used to report
+// a delimiter that never occurs in the file, with one field.
+
+#[test]
+fn test_stacked_wide_tables_keep_their_delimiter() {
+    let mut data = String::new();
+    for (prefix, width) in [("a", 300), ("b", 20)] {
+        let header: Vec<String> = (0..width).map(|i| format!("{prefix}{i}")).collect();
+        data.push_str(&header.join(","));
+        data.push('\n');
+        for r in 0..60 {
+            let row: Vec<String> = (0..width)
+                .map(|i| ((r * 31 + i * 7) % 1000).to_string())
+                .collect();
+            data.push_str(&row.join(","));
+            data.push('\n');
+        }
+    }
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.dialect.delimiter, b',');
+    assert!(metadata.dialect.flexible);
+    assert!(metadata.num_fields > 1);
+}
+
+#[test]
+fn test_long_single_column_prose_stays_one_field() {
+    // Lines of 60-120 words split on space into wide, ever-changing widths;
+    // the high-field penalty must still keep this a single column.
+    let words = [
+        "the", "of", "and", "to", "in", "is", "was", "for", "on", "that",
+    ];
+    let mut data = String::new();
+    for line in 0..200 {
+        let n = 60 + (line * 7) % 61;
+        let text: Vec<&str> = (0..n)
+            .map(|i| words[(line + i * 3) % words.len()])
+            .collect();
+        data.push_str(&text.join(" "));
+        data.push('\n');
+    }
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.num_fields, 1);
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always

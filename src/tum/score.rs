@@ -396,6 +396,23 @@ impl DialectScore {
     }
 }
 
+/// At most one in this many consecutive-row pairs may differ in field count
+/// for the width to count as rarely changing. This is a judgement call, not a
+/// measured optimum: the benchmark corpus is unaffected by the high-field
+/// penalty either way, so only constructed cases constrain it.
+const RARE_WIDTH_CHANGE_INV: usize = 20;
+
+/// Whether the field count changes between consecutive rows on at most
+/// `1 / RARE_WIDTH_CHANGE_INV` of the row boundaries.
+fn has_rare_width_changes(table: &Table) -> bool {
+    let changes = table
+        .field_counts
+        .windows(2)
+        .filter(|w| w[0] != w[1])
+        .count();
+    changes * RARE_WIDTH_CHANGE_INV <= table.num_rows()
+}
+
 /// Compute the combined gamma score.
 ///
 /// The gamma score combines multiple factors:
@@ -440,13 +457,19 @@ fn compute_gamma(
     // Penalty for single-field tables (likely wrong delimiter)
     let single_field_penalty = if field_count == 1 { 0.5 } else { 1.0 };
 
-    // Penalty for extremely high field counts (might be splitting on wrong char)
-    let high_field_penalty = if field_count > 100 {
-        0.5
-    } else if field_count > 50 {
-        0.8
-    } else {
+    // Penalty for extremely high field counts (might be splitting on wrong
+    // char). Skipped when the width rarely changes between consecutive rows:
+    // splitting text on the wrong character changes the width on most rows,
+    // whereas a file of stacked tables (or one wide table) changes it only at
+    // the block boundaries. Such a file is already heavily marked down by
+    // tau_0, which uses the absolute spread of field counts; penalising it
+    // again let a delimiter absent from the data win with one field (#72).
+    let high_field_penalty = if field_count <= 50 || has_rare_width_changes(table) {
         1.0
+    } else if field_count > 100 {
+        0.5
+    } else {
+        0.8
     };
 
     // Penalty for very small samples (less reliable detection)

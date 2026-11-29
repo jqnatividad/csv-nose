@@ -159,7 +159,8 @@ raw_score = uniformity_score × 0.5
 
 gamma = raw_score
       × single_field_penalty   # 0.5× if modal_fields == 1
-      × high_field_penalty     # 0.8× if >50 fields; 0.5× if >100 fields
+      × high_field_penalty     # 0.8× if >50 fields; 0.5× if >100 fields; 1.0 if the
+                               # width changes on ≤ 1 in 20 row boundaries (#72)
       × delimiter_penalty      # 0.60–1.0 by delimiter rarity (see table below)
       × small_sample_penalty   # 0.80 if <3 rows; 0.90 if <5 rows; 1.0 otherwise
 ```
