@@ -414,6 +414,53 @@ fn test_large_quoted_sample_with_semicolons_only_inside_quotes() {
     assert_eq!(metadata.fields, vec!["id", "name", "note"]);
 }
 
+// Issue #67: a header whose width differs from the data rows used to be
+// reported as a one-row structural preamble.
+
+#[test]
+fn test_wider_header_is_not_preamble() {
+    let mut sniffer = Sniffer::new();
+    sniffer.delimiter(b',');
+    let metadata = sniffer
+        .sniff_bytes(b"id,amount,status\n1,20\n2,30\n")
+        .unwrap();
+
+    assert_eq!(metadata.dialect.header.num_preamble_rows, 0);
+    assert!(metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.fields, vec!["id", "amount", "status"]);
+}
+
+#[test]
+fn test_narrower_header_is_not_preamble() {
+    let data = b"name,city\nalice,paris,1,x\nbob,rome,2,y\ncarol,oslo,3,z\ndave,lima,4,w\n";
+    let metadata = Sniffer::new().sniff_bytes(data).unwrap();
+
+    assert_eq!(metadata.dialect.header.num_preamble_rows, 0);
+    assert!(metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.fields, vec!["name", "city", "field_3", "field_4"]);
+}
+
+#[test]
+fn test_title_above_text_header_stays_preamble() {
+    let data = b"Created as New Dataset,Sample 012 By Analyst Date Wednesday, January 2 2019\n\
+cm-1,A\n4000.1,98.1\n3999.2,98.3\n3998.3,98.0\n";
+    let metadata = Sniffer::new().sniff_bytes(data).unwrap();
+
+    assert_eq!(metadata.dialect.header.num_preamble_rows, 1);
+    assert!(metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.fields, vec!["cm-1", "A"]);
+}
+
+#[test]
+fn test_title_with_numbers_above_headerless_data_stays_preamble() {
+    let data = b"Results for sample 12, run 3, 2024\n1.2,3.4\n5.6,7.8\n9.0,1.2\n";
+    let metadata = Sniffer::new().sniff_bytes(data).unwrap();
+
+    assert_eq!(metadata.dialect.header.num_preamble_rows, 1);
+    assert!(!metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.num_fields, 2);
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always

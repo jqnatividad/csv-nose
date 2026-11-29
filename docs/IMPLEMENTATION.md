@@ -276,6 +276,18 @@ After dialect scoring, find the first row from which ≥80% of the remaining row
 
 Requires ≥3 rows to attempt detection. The total preamble count reported in metadata is `comment_rows + structural_rows`.
 
+### Header set aside as preamble (`src/sniffer.rs::is_header_over_data`)
+
+A header whose width differs from the data rows (a trailing delimiter, an R `write.table` header without a row-name column, a missing or extra separator) is non-modal, so phase 2 reports it as a one-row structural preamble. When phase 2 sets aside exactly one row, that row is treated as the header instead (structural preamble 0, `has_header_row = true`) if:
+
+1. it has at least two fields (a one-field title line stays preamble);
+2. it contains no numbers or dates (a title such as `Results for sample 12, run 3, 2024` stays preamble); and
+3. the next row contains a number or date, so it reads as data (a title line above a text header such as `cm-1,A` stays preamble).
+
+A comma-separated title with no numbers or dates above headerless numeric data is indistinguishable from a header by these features and is promoted. Longer preambles (two or more structural rows) are left unchanged.
+
+A promoted header narrower than the data is padded with generated `field_N` names at the end, like any short header. For R `write.table` output the missing name is really the first (row-name) column, so there the real names end up shifted one column to the right.
+
 ---
 
 ## 8. Header Detection
