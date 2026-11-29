@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-29
+
+### Breaking changes
+
+The API is unchanged, but sniffed output can differ in ways callers may depend on:
+
+- `fields`, `types` and `num_fields` now always have the same length (see Changed). Callers that matched `fields` to the header row's width can see extra generated `field_N` names
+- Reported `num_preamble_rows`, `has_header_row` and `fields` change on some messy files: a lone header row of a different width is now taken as the header (#67), and a ragged table is no longer reported as mostly preamble (#79)
+- `Sniffer::quote()` now restricts the candidates even without `Sniffer::delimiter()`
+- The `§` delimiter candidate is removed, and the CLI's `--delimiter` / `--quote` reject non-ASCII and multi-character values instead of silently truncating them
+
 ### Performance
 
 - The double-quote region statistics behind the quoted-delimiter demotion (trusted boundary separators, per-delimiter inside/outside counts, and the smallest trusted boundary field count) depend only on the sample, but every candidate dialect recomputed them with several full passes over the sample. They are now computed once per sniff and shared by every candidate; the inside/outside counts take one pass for all delimiters, and the two other statistics share one trusted-separator scan
