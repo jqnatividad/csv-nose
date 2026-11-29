@@ -162,17 +162,14 @@ impl Sniffer {
         };
         let structural_preamble = detect_structural_preamble(&table_for_preamble);
 
-        // Total preamble = comment rows + structural rows
-        let total_preamble_rows = comment_preamble_rows + structural_preamble;
-
-        // Build metadata from the best dialect, reusing the already-parsed table
-        // Pass structural_preamble for table row indexing (since comment rows are already skipped from data)
-        // Pass total_preamble_rows for Header metadata (to report true preamble count in original file)
+        // Build metadata from the best dialect, reusing the already-parsed table.
+        // Comment rows are already stripped from `data`, so the table starts
+        // at the structural preamble.
         self.build_metadata(
             best,
             encoding_info,
+            comment_preamble_rows,
             structural_preamble,
-            total_preamble_rows,
             &table_for_preamble,
             data,
         )
@@ -261,22 +258,32 @@ impl Sniffer {
     /// Build Metadata from the best scoring dialect.
     ///
     /// # Arguments
-    /// * `structural_preamble` - Number of structural preamble rows in the table (for row indexing)
-    /// * `total_preamble_rows` - Total preamble rows including comments (for Header metadata)
+    /// * `comment_preamble_rows` - Comment rows already stripped from the data
+    /// * `structural_preamble` - Structural preamble rows at the start of `table`
     /// * `table` - Pre-parsed table to avoid redundant parsing
     /// * `data` - Raw data bytes for accurate avg_record_len calculation
     fn build_metadata(
         &self,
         score: &DialectScore,
         encoding: crate::encoding::EncodingInfo,
+        comment_preamble_rows: usize,
         structural_preamble: usize,
-        total_preamble_rows: usize,
         table: &Table,
         data: &[u8],
     ) -> Result<Metadata> {
         if table.is_empty() {
             return Err(SnifferError::EmptyData);
         }
+
+        // A lone "preamble" row is often the header, set aside only because
+        // its width differs from the data rows.
+        let header_was_preamble = structural_preamble == 1 && is_header_over_data(&table.rows);
+        let structural_preamble = if header_was_preamble {
+            0
+        } else {
+            structural_preamble
+        };
+        let total_preamble_rows = comment_preamble_rows + structural_preamble;
 
         // View the table without structural preamble as slices, so no rows are
         // copied (comment preamble rows are already stripped from data)
@@ -288,7 +295,11 @@ impl Sniffer {
         let effective_rows = &table.rows[preamble_skip..];
 
         // Detect header on the effective rows (pass total_preamble_rows for Header metadata)
-        let header = detect_header(effective_rows, total_preamble_rows);
+        let header = if header_was_preamble {
+            Header::new(true, total_preamble_rows)
+        } else {
+            detect_header(effective_rows, total_preamble_rows)
+        };
 
         let header_row = effective_rows
             .first()
@@ -563,6 +574,26 @@ fn detect_structural_preamble(table: &crate::tum::table::Table) -> usize {
     }
 
     0
+}
+
+/// Whether the first of `rows`, set aside by [`detect_structural_preamble`]
+/// because its width differs from the data rows, is really the header.
+///
+/// It must have at least two fields and no numbers or dates, and the next row
+/// must hold one, so that it reads as data rather than as a header. The first
+/// condition keeps one-field title lines as preamble, the last keeps a title
+/// line above a text header as preamble, and refusing typed cells keeps a
+/// title such as `Results for sample 12, run 3, 2024` as preamble.
+fn is_header_over_data(rows: &[Vec<String>]) -> bool {
+    let [first, next, ..] = rows else {
+        return false;
+    };
+    let is_typed = |cell: &String| {
+        let t = crate::tum::type_detection::detect_cell_type(cell);
+        t.is_numeric() || t.is_temporal()
+    };
+
+    first.len() >= 2 && !first.iter().any(is_typed) && next.iter().any(is_typed)
 }
 
 #[cfg(test)]

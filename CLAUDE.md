@@ -82,7 +82,7 @@ csv-nose is a CSV dialect sniffer implementing the **Table Uniformity Method** f
 - **Delimiter preference**: Among dialects within 5% of the top score (`gamma / top > 0.95`; anchored to the top, so window membership is order-independent, and only a complete tie falls back to candidate order), prefer common delimiters (`,` > `;` > `\t` > `|`) over rare ones (`#`, `&`, space)
 - **Quote preference**: When scores are close, prefer `"` over `'` over `None`
 - **Header detection**: Heuristic-based (type differences between first row and data, uniqueness, length)
-- **Preamble detection**: Two-phase detection - first skips comment lines (`#`), then detects structural preambles (rows with inconsistent field counts). Total count stored in `Header.num_preamble_rows`
+- **Preamble detection**: Two-phase detection - first skips comment lines (`#`), then detects structural preambles (rows with inconsistent field counts). A lone structural "preamble" row that looks like a header over data (≥2 fields, no numbers/dates, next row has one) is taken as the header instead (#67). Total count stored in `Header.num_preamble_rows`
 - **Sampling**: Configurable via `SampleSize::Records(n)`, `SampleSize::Bytes(n)`, or `SampleSize::All`
 
 ### Test Data
