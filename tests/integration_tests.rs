@@ -513,6 +513,75 @@ fn test_long_single_column_prose_stays_one_field() {
     assert_eq!(metadata.num_fields, 1);
 }
 
+#[test]
+fn test_tab_with_fixed_length_comma_lists_stays_tab() {
+    // Headerless `id<TAB>v1,v2,...,v120`, e.g. fixed-dimension vectors stored
+    // as comma strings: comma parses to 120 perfectly uniform fields, but the
+    // high-field penalty must still let tab win.
+    let mut data = String::new();
+    for row in 0..50 {
+        let values: Vec<String> = (0..120)
+            .map(|i| ((row * 37 + i * 11) % 1000).to_string())
+            .collect();
+        data.push_str(&format!("{row}\t{}\n", values.join(",")));
+    }
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.dialect.delimiter, b'\t');
+    assert_eq!(metadata.num_fields, 2);
+}
+
+#[test]
+fn test_stacked_wide_tables_with_a_stray_semicolon_keep_comma() {
+    // One `;` in one cell must not let semicolon's near-one-field parse win.
+    let mut data = String::new();
+    for (prefix, width) in [("a", 300), ("b", 20)] {
+        let header: Vec<String> = (0..width).map(|i| format!("{prefix}{i}")).collect();
+        data.push_str(&header.join(","));
+        data.push('\n');
+        for r in 0..60 {
+            let mut row: Vec<String> = (0..width)
+                .map(|i| ((r * 31 + i * 7) % 1000).to_string())
+                .collect();
+            if prefix == "a" && r == 30 {
+                row[5] = "x;y".to_string();
+            }
+            data.push_str(&row.join(","));
+            data.push('\n');
+        }
+    }
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::All);
+
+    let metadata = sniffer.sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.dialect.delimiter, b',');
+    assert!(metadata.num_fields > 1);
+}
+
+#[test]
+fn test_two_long_lines_of_prose_stay_one_field() {
+    // Two lines of 70 words have no width changes, which is no evidence of
+    // a steady wide table.
+    let words = [
+        "the", "of", "and", "to", "in", "is", "was", "for", "on", "that",
+    ];
+    let line = |offset: usize| {
+        (0..70)
+            .map(|i| words[(offset + i) % words.len()])
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let data = format!("{}\n{}\n", line(0), line(3));
+
+    let metadata = Sniffer::new().sniff_bytes(data.as_bytes()).unwrap();
+
+    assert_eq!(metadata.num_fields, 1);
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always

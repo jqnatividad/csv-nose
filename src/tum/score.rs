@@ -233,6 +233,9 @@ pub struct DialectScore {
     pub num_fields: usize,
     /// Whether the table has uniform field counts.
     pub is_uniform: bool,
+    /// Whether the field count rarely changes between rows
+    /// (see [`has_rare_width_changes`]).
+    pub rare_width_changes: bool,
 }
 
 /// Below this many parsed rows, a space delimiter carries an extra penalty.
@@ -350,6 +353,7 @@ impl DialectScore {
             num_rows: table.num_rows(),
             num_fields: table.modal_field_count(),
             is_uniform: uniform,
+            rare_width_changes: has_rare_width_changes(table),
         }
     }
 
@@ -377,6 +381,7 @@ impl DialectScore {
             num_rows: self.num_rows,
             num_fields: self.num_fields,
             is_uniform: self.is_uniform,
+            rare_width_changes: self.rare_width_changes,
         }
     }
 
@@ -392,25 +397,38 @@ impl DialectScore {
             num_rows: 0,
             num_fields: 0,
             is_uniform: false,
+            rare_width_changes: false,
         }
     }
 }
 
-/// At most one in this many consecutive-row pairs may differ in field count
-/// for the width to count as rarely changing. This is a judgement call, not a
-/// measured optimum: the benchmark corpus is unaffected by the high-field
-/// penalty either way, so only constructed cases constrain it.
+/// Parses wider than this many fields take the high-field penalty.
+const HIGH_FIELD_COUNT: usize = 50;
+
+/// At most one in this many row boundaries may change the field count for the
+/// width to count as rarely changing. A judgement call, not a measured
+/// optimum: the benchmark corpus does not constrain it.
 const RARE_WIDTH_CHANGE_INV: usize = 20;
 
-/// Whether the field count changes between consecutive rows on at most
-/// `1 / RARE_WIDTH_CHANGE_INV` of the row boundaries.
+/// Tables with fewer rows never count as rarely changing width.
+const RARE_WIDTH_MIN_ROWS: usize = 10;
+
+/// Whether the field count changes on at most `1 / RARE_WIDTH_CHANGE_INV` of
+/// the boundaries between consecutive rows. Text split on the wrong character
+/// changes width on most rows; stacked tables change it only between blocks.
 fn has_rare_width_changes(table: &Table) -> bool {
+    // A handful of rows of equal width is no evidence of steady structure:
+    // one or two long lines of prose split on spaces would qualify trivially.
+    if table.field_counts.len() < RARE_WIDTH_MIN_ROWS {
+        return false;
+    }
+    let boundaries = table.field_counts.len() - 1;
     let changes = table
         .field_counts
         .windows(2)
         .filter(|w| w[0] != w[1])
         .count();
-    changes * RARE_WIDTH_CHANGE_INV <= table.num_rows()
+    changes * RARE_WIDTH_CHANGE_INV <= boundaries
 }
 
 /// Compute the combined gamma score.
@@ -458,18 +476,14 @@ fn compute_gamma(
     let single_field_penalty = if field_count == 1 { 0.5 } else { 1.0 };
 
     // Penalty for extremely high field counts (might be splitting on wrong
-    // char). Skipped when the width rarely changes between consecutive rows:
-    // splitting text on the wrong character changes the width on most rows,
-    // whereas a file of stacked tables (or one wide table) changes it only at
-    // the block boundaries. Such a file is already heavily marked down by
-    // tau_0, which uses the absolute spread of field counts; penalising it
-    // again let a delimiter absent from the data win with one field (#72).
-    let high_field_penalty = if field_count <= 50 || has_rare_width_changes(table) {
-        1.0
-    } else if field_count > 100 {
+    // char). `find_best_dialect` keeps it from handing the win to a delimiter
+    // that never occurs in the data (#72).
+    let high_field_penalty = if field_count > 100 {
         0.5
-    } else {
+    } else if field_count > HIGH_FIELD_COUNT {
         0.8
+    } else {
+        1.0
     };
 
     // Penalty for very small samples (less reliable detection)
@@ -1369,6 +1383,10 @@ fn quote_evidence_score_with_data(
 /// not depend on their order; a pairwise "within 5%" comparison is not
 /// transitive and could chain through successive close scores to a candidate
 /// far below the top.
+///
+/// Candidates that parse to a single field are left out when another
+/// candidate parses to more than [`HIGH_FIELD_COUNT`] fields with rarely
+/// changing width.
 pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
     let positive = || scores.iter().filter(|s| s.gamma > 0.0);
     let preference = |s: &DialectScore| {
@@ -1384,8 +1402,16 @@ pub fn find_best_dialect(scores: &[DialectScore]) -> Option<&DialectScore> {
         return positive().max_by_key(|s| preference(s));
     }
 
-    let top = positive().map(|s| s.gamma).fold(0.0_f64, f64::max);
-    positive().filter(|s| s.gamma / top > 0.95).max_by(|a, b| {
+    // A delimiter that never (or barely) occurs in the data parses every row
+    // as one field. When another delimiter splits the rows into a wide, steady
+    // table, that one-field parse must not win just because the high-field
+    // penalty, on top of the low uniformity of stacked tables of different
+    // widths, marked the real delimiter down (#72).
+    let wide_steady = positive().any(|s| s.num_fields > HIGH_FIELD_COUNT && s.rare_width_changes);
+    let eligible = || positive().filter(move |s| s.num_fields > 1 || !wide_steady);
+
+    let top = eligible().map(|s| s.gamma).fold(0.0_f64, f64::max);
+    eligible().filter(|s| s.gamma / top > 0.95).max_by(|a, b| {
         preference(a)
             .cmp(&preference(b))
             .then_with(|| a.gamma.total_cmp(&b.gamma))
