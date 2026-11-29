@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- The double-quote region statistics behind the quoted-delimiter demotion (trusted boundary separators, per-delimiter inside/outside counts, and the smallest trusted boundary field count) depend only on the sample, but every candidate dialect recomputed them with several full passes over the sample. They are now computed once per sniff and shared by every candidate; the inside/outside counts take one pass for all delimiters, and the two other statistics share one trusted-separator scan
+- That work, and the quote-boundary counts, now run alongside table parsing instead of before or after it: parsing keeps at most one thread busy per distinct parse (6 on the profiled test file), so on machines with more cores than that the extra work runs on threads that would otherwise sit idle
+- Large tables (≥ 16,384 rows) are freed in parallel. Every cell is its own allocation, and freeing the five unused candidate tables serially took ~20% of the run when sniffing a 150 MB file with `--all`
+- Net effect on a release build (16 cores): `--all` on a 150 MB / 1.66M-row file drops from 2.98 s to 1.96 s (−34%), and `-b 10MiB` from 222 ms to 145 ms. With fewer threads the gain is smaller but holds, since the per-candidate rescans are gone regardless: −18% to −26% at `RAYON_NUM_THREADS=1`, −29% to −33% at 4, on 150 MB and 48 MB files. Default sampling (100 records) is unchanged; its ~9 ms is dominated by process startup. Output is byte-identical: all five benchmark suites, and the JSON output for all 548 corpus files with default sampling and with `--all`. Peak memory is unchanged (~3.2 GB on the 150 MB file)
+
 ### Changed
 
 - Relicensed from MIT to **AGPL-3.0-or-later**. Releases up to and including 1.4.0 remain available under the MIT license

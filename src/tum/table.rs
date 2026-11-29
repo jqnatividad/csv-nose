@@ -131,6 +131,24 @@ impl Default for Table {
     }
 }
 
+/// Below this many rows a table is freed on the dropping thread as usual.
+const PARALLEL_DROP_MIN_ROWS: usize = 16_384;
+
+impl Drop for Table {
+    /// Every cell is its own heap allocation, so freeing a large table is
+    /// millions of `free` calls. Run serially on one thread they took ~20% of
+    /// wall time sniffing a 150 MB file with `SampleSize::All`.
+    fn drop(&mut self) {
+        if self.rows.len() >= PARALLEL_DROP_MIN_ROWS {
+            use rayon::prelude::*;
+            std::mem::take(&mut self.rows)
+                .into_par_iter()
+                .with_min_len(4096)
+                .for_each(drop);
+        }
+    }
+}
+
 /// Parse data into a table using the given dialect.
 ///
 /// # Arguments

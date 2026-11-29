@@ -652,8 +652,9 @@ fn trusted_boundary_separators(data: &[u8]) -> [bool; 256] {
 /// field count 1) is *not* a real alternative delimiter and must not count as a
 /// cleaner boundary, or it would spuriously re-enable the over-split demotion in
 /// an otherwise ambiguous case.
-fn min_trusted_boundary_modal(data: &[u8]) -> Option<usize> {
-    let active = trusted_boundary_separators(data);
+///
+/// `active` is `trusted_boundary_separators(data)`.
+fn min_trusted_boundary_modal(data: &[u8], active: &[bool; 256]) -> Option<usize> {
     super::potential_dialects::DELIMITERS
         .iter()
         .filter(|&&c| active[c as usize])
@@ -664,8 +665,11 @@ fn min_trusted_boundary_modal(data: &[u8]) -> Option<usize> {
         .min()
 }
 
-/// Count occurrences of `delimiter` that fall inside vs. outside double-quoted
-/// (`"..."`) regions, returning `(inside, outside)`.
+/// For every byte value, count its occurrences that fall inside vs. outside
+/// double-quoted (`"..."`) regions, returning `(inside, outside)` indexed by
+/// byte. The quoted regions do not depend on any candidate delimiter, so one
+/// pass serves every candidate (see [`DquoteStats`]). `active` is
+/// `trusted_boundary_separators(data)`.
 ///
 /// Used to detect candidates whose field count is inflated by a delimiter that
 /// only appears *inside* double-quoted fields. The canonical example is a row
@@ -701,15 +705,14 @@ fn min_trusted_boundary_modal(data: &[u8]) -> Option<usize> {
 /// A doubled `""` is an escaped quote and keeps the region open. Counting is
 /// independent of the candidate's own quote char; combined with the caller's
 /// `outside == 0` requirement, a real delimiter (which always has occurrences
-/// between fields, outside any quoted span) is never implicated.
-fn dquoted_delimiter_counts(data: &[u8], delimiter: u8) -> (usize, usize) {
-    let active = trusted_boundary_separators(data);
+/// between fields, outside any quoted span) is never implicated. The `"` byte
+/// itself is never counted.
+fn dquoted_byte_counts(data: &[u8], active: &[bool; 256]) -> Box<[(usize, usize); 256]> {
     // Line breaks and the data edge are always valid field boundaries.
     let is_boundary = |b: u8| b == b'\n' || b == b'\r' || active[b as usize];
 
+    let mut counts = Box::new([(0usize, 0usize); 256]);
     let mut in_quote = false;
-    let mut inside = 0usize;
-    let mut outside = 0usize;
     let mut i = 0;
 
     while i < data.len() {
@@ -729,17 +732,50 @@ fn dquoted_delimiter_counts(data: &[u8], delimiter: u8) -> (usize, usize) {
                 // Open only when the quote sits at a field start.
                 in_quote = true;
             }
-        } else if b == delimiter {
-            if in_quote {
-                inside += 1;
-            } else {
-                outside += 1;
-            }
+        } else if in_quote {
+            counts[b as usize].0 += 1;
+        } else {
+            counts[b as usize].1 += 1;
         }
         i += 1;
     }
 
-    (inside, outside)
+    counts
+}
+
+/// `(inside, outside)` double-quoted counts for one delimiter.
+#[cfg(test)]
+fn dquoted_delimiter_counts(data: &[u8], delimiter: u8) -> (usize, usize) {
+    dquoted_byte_counts(data, &trusted_boundary_separators(data))[delimiter as usize]
+}
+
+/// Double-quote region statistics for one sniff. They depend only on the
+/// sample, not on the candidate dialect, so they are computed once and shared
+/// by every candidate; previously each candidate recomputed them with its own
+/// full passes over the sample.
+struct DquoteStats {
+    /// See [`dquoted_byte_counts`].
+    byte_counts: Box<[(usize, usize); 256]>,
+    /// See [`min_trusted_boundary_modal`].
+    boundary_modal: Option<usize>,
+}
+
+impl DquoteStats {
+    /// `None` when the sample contains no `"`, so it has no quoted regions.
+    fn new(data: &[u8]) -> Option<Self> {
+        if !data.contains(&b'"') {
+            return None;
+        }
+        let active = trusted_boundary_separators(data);
+        let (byte_counts, boundary_modal) = rayon::join(
+            || dquoted_byte_counts(data, &active),
+            || min_trusted_boundary_modal(data, &active),
+        );
+        Some(Self {
+            byte_counts,
+            boundary_modal,
+        })
+    }
 }
 
 /// Parse pre-normalized data with `parse_dialect` and compute the table-wide
@@ -767,7 +803,7 @@ fn base_score(
 /// parsing with `dialect` (possibly shared with other dialects), and the data
 /// must already be normalized to LF line endings.
 fn score_dialect_with_normalized_data(
-    normalized_data: &[u8],
+    dquote: Option<&DquoteStats>,
     dialect: &PotentialDialect,
     base: Option<&DialectScore>,
     table: &Table,
@@ -917,8 +953,11 @@ fn score_dialect_with_normalized_data(
     // parses to one field under `,`+`"` (the inner commas are protected), so it is
     // left untouched and still wins on the common-delimiter tiebreaker.
     let candidate_modal = table.modal_field_count();
-    if dialect.delimiter != b'"' && candidate_modal >= 2 && normalized_data.contains(&b'"') {
-        let (inside, outside) = dquoted_delimiter_counts(normalized_data, dialect.delimiter);
+    if dialect.delimiter != b'"'
+        && candidate_modal >= 2
+        && let Some(dquote) = dquote
+    {
+        let (inside, outside) = dquote.byte_counts[dialect.delimiter as usize];
         // A candidate with every occurrence inside a quoted span (`outside == 0`)
         // is provably not the real column delimiter — a real delimiter always has
         // occurrences *between* fields.  When a structural boundary delimiter
@@ -936,7 +975,7 @@ fn score_dialect_with_normalized_data(
         let candidate_is_common = matches!(dialect.delimiter, b',' | b';' | b'\t' | b'|');
         if inside > 0
             && outside == 0
-            && let Some(boundary_modal) = min_trusted_boundary_modal(normalized_data)
+            && let Some(boundary_modal) = dquote.boundary_modal
             && (!candidate_is_common || boundary_modal < candidate_modal)
         {
             // Heavy demotion: this delimiter's field structure is an artifact of
@@ -1412,9 +1451,6 @@ pub fn score_all_dialects_with_best_table(
     let normalized_data = super::potential_dialects::normalize_line_endings(data, line_terminator);
     let normalized_bytes: &[u8] = normalized_data.as_ref();
 
-    // Pre-compute quote boundary counts for all delimiters in one pass (on normalized data)
-    let boundary_counts = QuoteBoundaryCounts::new(normalized_bytes, &delimiters);
-
     // Dialects that must parse to identical tables share one parse. A quote char
     // that never occurs quotes nothing, exactly like `Quote::None`; and every
     // delimiter that never occurs yields the same one-field-per-line table.
@@ -1448,11 +1484,27 @@ pub fn score_all_dialects_with_best_table(
         })
         .collect();
 
-    // Parse and compute table-wide scores in parallel, using per-thread reusable TypeScoreBuffers
-    let mut parsed: Vec<(Option<DialectScore>, Table)> = parse_dialects
-        .par_iter()
-        .map(|pd| BUFFERS.with(|b| base_score(normalized_bytes, pd, max_rows, &mut b.borrow_mut())))
-        .collect();
+    // Parse and compute table-wide scores in parallel, using per-thread
+    // reusable TypeScoreBuffers. Parsing keeps at most one thread busy per
+    // distinct parse, so the dialect-independent quote statistics needed by
+    // the per-dialect scoring below are computed alongside it.
+    let (mut parsed, (boundary_counts, dquote)) = rayon::join(
+        || {
+            parse_dialects
+                .par_iter()
+                .map(|pd| {
+                    BUFFERS
+                        .with(|b| base_score(normalized_bytes, pd, max_rows, &mut b.borrow_mut()))
+                })
+                .collect::<Vec<(Option<DialectScore>, Table)>>()
+        },
+        || {
+            rayon::join(
+                || QuoteBoundaryCounts::new(normalized_bytes, &delimiters),
+                || DquoteStats::new(normalized_bytes),
+            )
+        },
+    );
 
     let mut scores: Vec<DialectScore> = dialects
         .par_iter()
@@ -1460,7 +1512,7 @@ pub fn score_all_dialects_with_best_table(
         .map(|(d, &p)| {
             let (base, table) = &parsed[p];
             score_dialect_with_normalized_data(
-                normalized_bytes,
+                dquote.as_ref(),
                 d,
                 base.as_ref(),
                 table,
@@ -1713,7 +1765,10 @@ mod tests {
         // count is 1 (it does not partition the rows), so only `/` (modal 2) is a
         // real alternative boundary — comma must not register as a cleaner one.
         let data = b"a/\"x;y\"\nb/\"p;q\"\nc/\"r;s\"\nd/\"t;u\"\ne/\"v;w\"\nfoo,\"bar\"\n";
-        assert_eq!(min_trusted_boundary_modal(data), Some(2));
+        assert_eq!(
+            min_trusted_boundary_modal(data, &trusted_boundary_separators(data)),
+            Some(2)
+        );
     }
 
     #[test]
@@ -2383,7 +2438,7 @@ mod tests {
         for d in &dialects {
             let (base, table) = base_score(data, d, 0, &mut buffers);
             let own = score_dialect_with_normalized_data(
-                data,
+                DquoteStats::new(data).as_ref(),
                 d,
                 base.as_ref(),
                 &table,
