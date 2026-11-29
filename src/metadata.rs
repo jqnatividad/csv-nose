@@ -11,9 +11,14 @@ pub struct Metadata {
     pub encoding: EncodingInfo,
     /// Average record length in bytes.
     pub avg_record_len: usize,
-    /// Number of fields per record.
+    /// Number of fields per record: the most common record width, or the
+    /// header row's width if that is wider.
     pub num_fields: usize,
     /// Field names from the header row (or generated names if no header).
+    ///
+    /// For sniffed metadata, `fields`, `types` and `num_fields` always have the
+    /// same length: the wider of the header row and the most common record
+    /// width. Names missing from a short header row are generated.
     pub fields: Vec<String>,
     /// Detected type for each field.
     pub types: Vec<Type>,

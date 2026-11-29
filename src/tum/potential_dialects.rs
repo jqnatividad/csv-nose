@@ -58,20 +58,13 @@ impl LineTerminator {
     }
 }
 
-/// Common delimiters to test (ordered by frequency in real-world data).
-/// Note: Colon is intentionally excluded as it commonly appears in time values (HH:MM:SS).
-// pub const DELIMITERS: &[u8] = &[
-//     b',',  // Comma (most common)
-//     b';',  // Semicolon (common in European locales)
-//     b'\t', // Tab (TSV files)
-//     b'|',  // Pipe
-//     b' ',  // Space
-//     b'^',  // Caret
-//     b'~',  // Tilde
-//     b'#',  // Hash (rare)car
-//     b'&',  // Ampersand (rare)
-// ];
-pub const DELIMITERS: &[u8] = b",;\t| ^~#&\xa7/";
+/// Delimiters to test (ordered by frequency in real-world data).
+///
+/// Colon is intentionally excluded as it commonly appears in time values
+/// (HH:MM:SS). Only ASCII bytes can appear here: input is transcoded to UTF-8
+/// before parsing and the `csv` reader splits on a single byte, so a non-ASCII
+/// delimiter such as `§` (two bytes in UTF-8) can never be parsed.
+pub const DELIMITERS: &[u8] = b",;\t| ^~#&/";
 
 /// Quote characters to test.
 pub const QUOTES: &[Quote] = &[
@@ -90,11 +83,11 @@ pub const LINE_TERMINATORS: &[LineTerminator] = &[
 
 /// Generate all potential dialect combinations.
 ///
-/// Returns 99 combinations (11 delimiters × 3 quotes × 3 line endings).
+/// Returns 90 combinations (10 delimiters × 3 quotes × 3 line endings).
 ///
 /// Note the live sniffing path does not use this: it detects the line
-/// terminator first and calls [`generate_dialects_with_terminator`], which
-/// yields 33 candidates.
+/// terminator first and calls [`generate_dialects`], which
+/// yields 30 candidates.
 #[allow(dead_code)]
 pub fn generate_potential_dialects() -> Vec<PotentialDialect> {
     let mut dialects = Vec::with_capacity(DELIMITERS.len() * QUOTES.len() * LINE_TERMINATORS.len());
@@ -141,14 +134,22 @@ pub fn detect_line_terminator(data: &[u8]) -> LineTerminator {
     }
 }
 
-/// Generate potential dialects with a detected line terminator.
-///
-/// This reduces the search space by detecting the line terminator first.
+#[cfg(test)]
 pub fn generate_dialects_with_terminator(line_terminator: LineTerminator) -> Vec<PotentialDialect> {
-    let mut dialects = Vec::with_capacity(DELIMITERS.len() * QUOTES.len());
+    generate_dialects(DELIMITERS, QUOTES, line_terminator)
+}
 
-    for &delimiter in DELIMITERS {
-        for &quote in QUOTES {
+/// Generate every `delimiters` × `quotes` combination with the given line
+/// terminator, delimiter-major (candidate order is a tiebreaker in scoring).
+pub fn generate_dialects(
+    delimiters: &[u8],
+    quotes: &[Quote],
+    line_terminator: LineTerminator,
+) -> Vec<PotentialDialect> {
+    let mut dialects = Vec::with_capacity(delimiters.len() * quotes.len());
+
+    for &delimiter in delimiters {
+        for &quote in quotes {
             dialects.push(PotentialDialect::new(delimiter, quote, line_terminator));
         }
     }
@@ -201,7 +202,14 @@ mod tests {
     #[test]
     fn test_generate_potential_dialects() {
         let dialects = generate_potential_dialects();
-        assert_eq!(dialects.len(), 99); // 11 * 3 * 3
+        assert_eq!(dialects.len(), 90); // 10 * 3 * 3
+    }
+
+    #[test]
+    fn test_delimiters_are_ascii() {
+        // Data is transcoded to UTF-8 and split on single bytes, so a
+        // non-ASCII byte would land mid-codepoint and never parse.
+        assert!(DELIMITERS.iter().all(u8::is_ascii));
     }
 
     #[test]

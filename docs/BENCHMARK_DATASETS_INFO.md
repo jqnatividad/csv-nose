@@ -93,7 +93,7 @@ The CODEC and MESSY subsets filter this dataset:
 ### Why CSV Wrangling has lower accuracy (~95%)
 
 - Delimiter diversity: 29% use non-comma delimiters
-- Rare delimiters (§, space) have detection penalties
+- Rare delimiters (e.g. space, `#`) have detection penalties; `§` is not a candidate (non-ASCII delimiters cannot be parsed)
 - Some annotation errors in expected dialects
 - Real-world files often have ambiguous structures
 

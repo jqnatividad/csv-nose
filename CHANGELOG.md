@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Relicensed from MIT to **AGPL-3.0-or-later**. Releases up to and including 1.4.0 remain available under the MIT license
+- `fields`, `types` and `num_fields` in sniffed `Metadata` now always have the same length: the wider of the header row and the most common record width. Previously `types` used the data rows' modal width and `fields` the header row's width, so they could disagree (e.g. 3 field names but 2 types), and the CLI's verbose output silently dropped the extra columns. A header row shorter than the records is padded with generated `field_N` names; a header row wider than the records keeps every name and widens `num_fields` to match. Across the 543 benchmark corpus files this changes 12 JSON outputs, all of which gain names or types and none of which lose one; `num_fields` changes only for `phonography_lib.csv` (17 → 21)
+- Dialect tiebreaking is anchored to the top score: every candidate within 5% of the best gamma competes on delimiter priority, then quote priority, then gamma. The previous pairwise "within 5%" comparison was not transitive and could chain through successive close scores to a candidate well below the top (e.g. `\t` 1.00 → `;` 0.96 → `,` 0.92 picked `,`). No benchmark corpus file is affected
+
+### Removed
+
+- The section sign (`§`, `0xA7`) delimiter candidate. Input is transcoded to UTF-8 before parsing, where `§` is two bytes, and the `csv` reader splits on a single byte, so a `§`-delimited file could never be detected (or even parsed with `--delimiter §`). Candidates drop from 33 to 30; benchmark results are unchanged
+
+### Fixed
+
+- `Sniffer::quote()` was ignored unless `Sniffer::delimiter()` was also set; a forced quote now restricts the candidates on its own
+- CLI `--delimiter` / `--quote` silently truncated a non-ASCII character to its low byte (`-d €` became `0xAC`, `¬`), and `--quote` used only the first character of a longer value. Both now require a single ASCII character (`--quote` also accepts `none`) and reject anything else with an error
+
 ## [1.4.0] - 2026-10-03
 
 ### Performance

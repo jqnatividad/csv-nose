@@ -43,13 +43,13 @@ struct Args {
     #[arg(short = 'a', long)]
     all: bool,
 
-    /// Force specific delimiter (single character)
-    #[arg(short = 'd', long)]
-    delimiter: Option<char>,
+    /// Force specific delimiter (single ASCII character)
+    #[arg(short = 'd', long, value_parser = parse_ascii_byte)]
+    delimiter: Option<u8>,
 
-    /// Force specific quote character (single character, or 'none')
-    #[arg(short = 'q', long)]
-    quote: Option<String>,
+    /// Force specific quote character (single ASCII character, or 'none')
+    #[arg(short = 'q', long, value_parser = parse_quote)]
+    quote: Option<Quote>,
 
     /// Use day-month-year date format preference (default: month-day-year)
     #[arg(long)]
@@ -73,6 +73,23 @@ enum OutputFormat {
     Text,
     Json,
     Csv,
+}
+
+/// Parse a single ASCII character into a byte. The sniffer works on single
+/// bytes of UTF-8 data, so a non-ASCII character cannot be a delimiter or quote.
+fn parse_ascii_byte(s: &str) -> Result<u8, String> {
+    match s.as_bytes() {
+        [b] if b.is_ascii() => Ok(*b),
+        _ => Err(format!("expected a single ASCII character, got {s:?}")),
+    }
+}
+
+fn parse_quote(s: &str) -> Result<Quote, String> {
+    if s.eq_ignore_ascii_case("none") {
+        Ok(Quote::None)
+    } else {
+        parse_ascii_byte(s).map(Quote::Some)
+    }
 }
 
 fn main() -> ExitCode {
@@ -179,18 +196,11 @@ fn sniff_file(path: &PathBuf, args: &Args) -> Result<(), Box<dyn std::error::Err
         sniffer.date_preference(DatePreference::DmyFormat);
     }
 
-    // Configure forced delimiter
     if let Some(delim) = args.delimiter {
-        sniffer.delimiter(delim as u8);
+        sniffer.delimiter(delim);
     }
-
-    // Configure forced quote
-    if let Some(ref quote_str) = args.quote {
-        if quote_str.to_lowercase() == "none" {
-            sniffer.quote(Quote::None);
-        } else if let Some(c) = quote_str.chars().next() {
-            sniffer.quote(Quote::Some(c as u8));
-        }
+    if let Some(quote) = args.quote {
+        sniffer.quote(quote);
     }
 
     // Sniff the file
@@ -240,18 +250,11 @@ fn sniff_url(url: &str, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         sniffer.date_preference(DatePreference::DmyFormat);
     }
 
-    // Configure forced delimiter
     if let Some(delim) = args.delimiter {
-        sniffer.delimiter(delim as u8);
+        sniffer.delimiter(delim);
     }
-
-    // Configure forced quote
-    if let Some(ref quote_str) = args.quote {
-        if quote_str.to_lowercase() == "none" {
-            sniffer.quote(Quote::None);
-        } else if let Some(c) = quote_str.chars().next() {
-            sniffer.quote(Quote::Some(c as u8));
-        }
+    if let Some(quote) = args.quote {
+        sniffer.quote(quote);
     }
 
     // Sniff the fetched bytes

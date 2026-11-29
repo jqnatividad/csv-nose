@@ -440,3 +440,51 @@ fn test_avg_record_len_regression_nyc_311() {
         metadata.avg_record_len
     );
 }
+
+#[test]
+fn test_forced_quote_applies_without_forced_delimiter() {
+    let data = b"name,note\n\"alice\",\"x\"\n\"bob\",\"y\"\n\"carol\",\"z\"\n";
+    let mut sniffer = Sniffer::new();
+    sniffer.quote(Quote::None);
+
+    let metadata = sniffer.sniff_bytes(data).unwrap();
+
+    assert_eq!(metadata.dialect.quote, Quote::None);
+    assert_eq!(metadata.dialect.delimiter, b',');
+}
+
+#[test]
+fn test_fields_types_and_num_fields_agree_on_ragged_data() {
+    // Header is 3 wide; data rows alternate between 2 and 3 fields.
+    let data = b"a,b,c\n1,2\n3,4,5\n6,7\n8,9,10\n11,12\n";
+    let metadata = Sniffer::new().sniff_bytes(data).unwrap();
+
+    assert_eq!(metadata.fields.len(), metadata.num_fields);
+    assert_eq!(metadata.types.len(), metadata.num_fields);
+}
+
+#[test]
+fn test_short_header_is_padded_with_generated_names() {
+    // Too few rows for structural preamble detection, so the 2-wide header
+    // row is kept as the header of a 3-wide table.
+    let data = b"id,name\n1,2,3\n";
+    let metadata = Sniffer::new().sniff_bytes(data).unwrap();
+
+    assert!(metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.num_fields, 3);
+    assert_eq!(metadata.fields, vec!["id", "name", "field_3"]);
+    assert_eq!(metadata.types.len(), 3);
+}
+
+#[test]
+fn test_long_header_keeps_every_name() {
+    // Header is 4 wide; most data rows are 2 wide, a minority are 4 wide
+    // (the shape of csv-wrangling's phonography_lib.csv).
+    let data = b"id,name,email,phone\n1,a\n2,b\n3,c,c@x.org,555\n4,d\n5,e\n6,f,f@x.org,556\n7,g\n8,h,h@x.org,557\n";
+    let metadata = Sniffer::new().sniff_bytes(data).unwrap();
+
+    assert!(metadata.dialect.header.has_header_row);
+    assert_eq!(metadata.fields, vec!["id", "name", "email", "phone"]);
+    assert_eq!(metadata.num_fields, 4);
+    assert_eq!(metadata.types.len(), 4);
+}
