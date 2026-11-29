@@ -201,9 +201,14 @@ impl Sniffer {
             Ok((fill(reader, &mut next)? > 0).then_some(next[0]))
         }
         // Whether the sample stopped in the middle of a record. A line break
-        // as the next byte means it already ends on a complete record.
-        fn cut_mid_record(next: Option<u8>) -> bool {
-            next.is_some_and(|b| b != b'\n' && b != b'\r')
+        // as the next byte means it already ends on a complete record, unless
+        // the sample is inside a double-quoted field (an odd number of `"`),
+        // where that line break is part of the field. A stray `"` in unquoted
+        // data only makes this drop one complete record, as before.
+        fn cut_mid_record(next: Option<u8>, sample: &[u8]) -> bool {
+            next.is_some_and(|b| {
+                !matches!(b, b'\n' | b'\r') || bytecount::count(sample, b'"') % 2 == 1
+            })
         }
 
         match self.sample_size {
@@ -211,7 +216,7 @@ impl Sniffer {
                 let mut buffer = vec![0u8; n];
                 let bytes_read = fill(&mut reader, &mut buffer)?;
                 buffer.truncate(bytes_read);
-                if n > 0 && bytes_read == n && cut_mid_record(next_byte(&mut reader)?) {
+                if n > 0 && bytes_read == n && cut_mid_record(next_byte(&mut reader)?, &buffer) {
                     drop_cut_record(&mut buffer);
                 }
                 Ok(buffer)
@@ -270,7 +275,7 @@ impl Sniffer {
                          sniff result may be approximate for very large inputs"
                     );
                 }
-                if cut_mid_record(next) {
+                if cut_mid_record(next, &buffer) {
                     drop_cut_record(&mut buffer);
                 }
 

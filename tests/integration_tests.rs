@@ -716,6 +716,13 @@ fn test_byte_sample_cut_inside_multiline_quoted_field() {
         let metadata = sniff_byte_sample(data.as_bytes(), bytes);
         assert_eq!(metadata.dialect.delimiter, b',', "bytes={bytes}");
         assert_eq!(metadata.dialect.quote, Quote::Some(b'"'), "bytes={bytes}");
+        // At 1000 bytes the limit falls just before the newline *inside* a
+        // quoted field: the half-record must still be dropped. (At 1013 the
+        // cut is after that newline, which the raw line-break trim cannot see;
+        // a documented limit, so that size is not asserted here.)
+        if bytes != 1013 {
+            assert!(!metadata.dialect.flexible, "bytes={bytes}");
+        }
     }
 }
 

@@ -25,11 +25,15 @@ Prepare a new csv-nose release. Takes an optional version number argument.
 8. Summarize all results and flag any issues before the user publishes
 9. Create a GitHub draft release using `gh release create`:
    - **First**, before running `gh release create`, ensure the tag exists and is pushed. Create an annotated tag if it doesn't exist locally, then push it:
+     ```bash
+     TAG="v{version}"
+     git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git tag -a "$TAG" -m "$TAG"
+     git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null || git push origin "$TAG" || { echo "ERROR: could not push $TAG"; exit 1; }
+     # The remote tag must point at the commit being released (peeled, so annotated tags compare by commit).
+     REMOTE=$(git ls-remote --tags origin "refs/tags/$TAG^{}" | cut -f1)
+     [ -n "$REMOTE" ] && [ "$REMOTE" = "$(git rev-parse "$TAG^{commit}")" ] || { echo "ERROR: remote $TAG missing or not at $(git rev-parse --short "$TAG^{commit}")"; exit 1; }
      ```
-     git tag -a v{version} -m "v{version}" 2>/dev/null || true
-     git push origin v{version} 2>/dev/null || true
-     ```
-     This handles three cases: tag doesn't exist (creates it), tag exists locally but not remotely (pushes it), tag exists remotely (push rejected by remote is safely ignored via `|| true`). This prevents `gh` from creating a lightweight tag pointing to the wrong commit.
+     Only run `gh release create` once this succeeds. It creates the tag locally if needed, pushes it if the remote lacks it, and stops if the push fails or the remote tag points at a different commit. Without the check, `gh` would create a lightweight tag at the default branch's latest commit, which may be the wrong one.
    - Tag: `v{version}`
    - Title: `v{version}`
    - Use `--draft` so the user can review before publishing
