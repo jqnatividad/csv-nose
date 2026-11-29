@@ -4,6 +4,10 @@ pub enum SampleSize {
     /// Sample a specific number of records.
     Records(usize),
     /// Sample a specific number of bytes.
+    ///
+    /// When more input follows, the sample ends at its last line break, so a
+    /// record cut off by the limit is not analysed as a short row. A complete
+    /// final record at the end of the input is always kept.
     Bytes(usize),
     /// Read the entire file.
     ///

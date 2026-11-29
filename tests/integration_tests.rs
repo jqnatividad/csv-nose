@@ -631,6 +631,117 @@ fn test_ragged_quote_folding_does_not_beat_stacked_tables() {
     assert!(metadata.num_fields > 1);
 }
 
+// Issue #75: a byte-limited sample usually ends mid-record; that fragment
+// must not be scored as a short row.
+
+fn uniform_csv(rows: usize, fields: usize, newline: &str) -> String {
+    (0..rows)
+        .map(|r| {
+            (0..fields)
+                .map(|i| ((r * 13 + i * 7) % 100).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join(newline)
+        + newline
+}
+
+fn sniff_byte_sample(data: &[u8], bytes: usize) -> csv_nose::Metadata {
+    let mut sniffer = Sniffer::new();
+    sniffer.sample_size(SampleSize::Bytes(bytes));
+    sniffer.sniff_reader(Cursor::new(data.to_vec())).unwrap()
+}
+
+#[test]
+fn test_byte_sample_drops_record_cut_at_the_limit() {
+    for newline in ["\n", "\r\n", "\r"] {
+        let data = uniform_csv(100, 60, newline);
+        // Cut well inside a record.
+        let metadata = sniff_byte_sample(data.as_bytes(), 4000);
+        assert_eq!(metadata.dialect.delimiter, b',', "{newline:?}");
+        assert_eq!(metadata.num_fields, 60, "{newline:?}");
+        assert!(
+            !metadata.dialect.flexible,
+            "fragment scored as a row ({newline:?})"
+        );
+    }
+}
+
+#[test]
+fn test_byte_sample_keeps_complete_final_record_without_newline() {
+    // The distinctive last record (an extra field) has no trailing newline.
+    let data = format!("{}1,2,3,4", uniform_csv(20, 3, "\n"));
+    for bytes in [data.len(), data.len() + 1] {
+        let metadata = sniff_byte_sample(data.as_bytes(), bytes);
+        assert!(
+            metadata.dialect.flexible,
+            "complete last record dropped (bytes={bytes})"
+        );
+    }
+}
+
+#[test]
+fn test_byte_sample_without_line_break_is_left_alone() {
+    let data = (0..2000)
+        .map(|i| (i % 10).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let metadata = sniff_byte_sample(data.as_bytes(), 1000);
+    assert_eq!(metadata.dialect.delimiter, b',');
+    assert!(metadata.num_fields > 1);
+}
+
+#[test]
+fn test_byte_sample_keeps_most_of_sample_when_last_break_is_early() {
+    // Only one line break, near the start: trimming there would leave a lone
+    // comment line, so the sample is left as it is and still sniffs.
+    let data = format!(
+        "# exported data\n{}",
+        (0..3000)
+            .map(|i| (i % 10).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let metadata = sniff_byte_sample(data.as_bytes(), 2048);
+    assert_eq!(metadata.dialect.delimiter, b',');
+}
+
+#[test]
+fn test_byte_sample_cut_inside_multiline_quoted_field() {
+    let data: String = (0..200)
+        .map(|i| format!("{i},\"line one\nline two {i}\",x\n"))
+        .collect();
+    for bytes in [1000, 1013, 1027] {
+        let metadata = sniff_byte_sample(data.as_bytes(), bytes);
+        assert_eq!(metadata.dialect.delimiter, b',', "bytes={bytes}");
+        assert_eq!(metadata.dialect.quote, Quote::Some(b'"'), "bytes={bytes}");
+    }
+}
+
+#[test]
+fn test_byte_sample_of_utf16_is_not_trimmed_on_raw_bytes() {
+    for bom_le in [true, false] {
+        let text = uniform_csv(200, 5, "\n");
+        let mut data = if bom_le {
+            vec![0xFF, 0xFE]
+        } else {
+            vec![0xFE, 0xFF]
+        };
+        for unit in text.encode_utf16() {
+            let bytes = if bom_le {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            data.extend_from_slice(&bytes);
+        }
+        let metadata = sniff_byte_sample(&data, 1001);
+        assert_eq!(metadata.dialect.delimiter, b',', "le={bom_le}");
+        assert_eq!(metadata.num_fields, 5, "le={bom_le}");
+    }
+}
+
 /// Regression test for avg_record_len calculation with SampleSize::Records.
 ///
 /// Previously, when using SampleSize::Records(n), the avg_record_len was always
