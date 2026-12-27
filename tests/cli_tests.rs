@@ -156,3 +156,47 @@ fn forced_quote_none_is_honoured_without_forced_delimiter() {
     let json: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
     assert!(json["dialect"]["quote"].is_null(), "{out}");
 }
+
+#[test]
+fn average_record_length_uses_logical_records_not_physical_lines() {
+    // Include two short and two long records; only the first two are sampled.
+    for terminator in ["\n", "\r\n", "\r"] {
+        let sample =
+            format!("name,note{terminator}Alice,\"line one{terminator}line two\"{terminator}");
+        let data = format!("{sample}Bob,longer note{terminator}Charlie,end{terminator}");
+        let file = fixture(data.as_bytes());
+        let path = file.path().to_str().unwrap();
+        let out = run(&["-d", ",", "-q", "\"", "-n", "2", "-f", "json", path]);
+        let json: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
+        assert_eq!(
+            json["avg_record_len"],
+            sample.len() / 2,
+            "sampled {terminator:?}: {out}"
+        );
+        let out = run(&["-d", ",", "-q", "\"", "--all", "-f", "json", path]);
+        let json: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
+        assert_eq!(
+            json["avg_record_len"],
+            data.len() / 4,
+            "all {terminator:?}: {out}"
+        );
+    }
+}
+
+#[test]
+fn average_record_length_honours_forced_single_quote_and_no_final_newline() {
+    let data = b"name,note\nAlice,'line one\nline two'";
+    let file = fixture(data);
+    let out = run(&[
+        "-d",
+        ",",
+        "-q",
+        "'",
+        "--all",
+        "-f",
+        "json",
+        file.path().to_str().unwrap(),
+    ]);
+    let json: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
+    assert_eq!(json["avg_record_len"], data.len() / 2, "{out}");
+}
