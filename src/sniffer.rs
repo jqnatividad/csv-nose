@@ -12,7 +12,7 @@ use crate::field_type::Type;
 use crate::metadata::{Dialect, Header, Metadata, Quote};
 use crate::sample::{DatePreference, SampleSize};
 use crate::tum::potential_dialects::{
-    DELIMITERS, QUOTES, detect_line_terminator, generate_dialects,
+    DELIMITERS, LineTerminator, QUOTES, detect_line_terminator, generate_dialects,
 };
 use crate::tum::score::{DialectScore, find_best_dialect, score_all_dialects_with_best_table};
 use crate::tum::table::{Rows, Table, parse_table};
@@ -368,7 +368,7 @@ impl Sniffer {
         };
 
         // Calculate average record length from the raw data
-        let avg_record_len = calculate_avg_record_len(data, table.num_rows());
+        let avg_record_len = calculate_avg_record_len(data, table, score.dialect.line_terminator);
 
         Ok(Metadata::with_encoding(
             dialect,
@@ -474,39 +474,33 @@ fn detect_header(rows: Rows<'_>, preamble_rows: usize) -> Header {
     Header::new(has_header, preamble_rows)
 }
 
-/// Calculate average record length from raw data.
-///
-/// Uses the byte length of the first `num_rows` rows for accurate results
-/// that include quote characters and actual line terminators.
-/// This handles the case where `data` contains more bytes than `num_rows` rows
-/// (e.g., when `SampleSize::Records(n)` reads more data than needed).
-fn calculate_avg_record_len(data: &[u8], num_rows: usize) -> usize {
-    if num_rows == 0 || data.is_empty() {
+/// Calculate average record length from the original parser input, not from
+/// physical newline counts or the normalized table cells. The table records
+/// where its last logical record ended, including any quoted line breaks.
+fn calculate_avg_record_len(data: &[u8], table: &Table, terminator: LineTerminator) -> usize {
+    if table.is_empty() {
         return 0;
     }
 
-    // Find the byte offset where the num_rows-th row ends
-    // by counting newlines (handling both \n and \r\n)
-    let mut rows_seen = 0;
-    let mut byte_offset = 0;
-
-    for (i, &byte) in data.iter().enumerate() {
-        if byte == b'\n' {
-            rows_seen += 1;
-            if rows_seen >= num_rows {
-                byte_offset = i + 1; // Include the newline
-                break;
+    let mut byte_offset = table.parsed_bytes;
+    if terminator == LineTerminator::CRLF {
+        // CRLF normalization removes one byte from each pair; map the
+        // normalized parser offset back to the corresponding original prefix.
+        let mut pos = 0;
+        for _ in 0..table.parsed_bytes {
+            if data[pos..].starts_with(b"\r\n") {
+                pos += 2;
+            } else {
+                pos += 1;
             }
         }
+        byte_offset = pos;
+    } else if byte_offset > 0 && data.get(byte_offset - 1..byte_offset + 1) == Some(b"\r\n") {
+        // The CSV parser can stop at CR before consuming LF in mixed endings.
+        byte_offset += 1;
     }
 
-    // If we didn't find enough newlines, use the entire data length
-    // (this handles files without trailing newlines or small files)
-    if byte_offset == 0 {
-        byte_offset = data.len();
-    }
-
-    byte_offset / num_rows
+    byte_offset / table.num_rows()
 }
 
 /// Skip preamble/comment lines at the start of data.

@@ -22,6 +22,9 @@ pub struct Table {
     row_starts: Vec<usize>,
     /// Number of fields in each row.
     pub field_counts: Vec<usize>,
+    /// Byte offset immediately after the last successfully parsed record,
+    /// in the (possibly line-ending-normalized) parser input.
+    pub(crate) parsed_bytes: usize,
     /// Cached modal (most common) field count, computed during parsing.
     cached_modal_field_count: usize,
     /// Cached frequency of the modal field count.
@@ -36,6 +39,7 @@ impl Table {
             cell_ends: Vec::new(),
             row_starts: Vec::new(),
             field_counts: Vec::new(),
+            parsed_bytes: 0,
             cached_modal_field_count: 0,
             cached_modal_field_count_freq: 0,
         }
@@ -355,7 +359,10 @@ fn parse_table_impl<D: AsRef<[u8]>>(data: D, dialect: &PotentialDialect, max_row
 
     while table.num_rows() < limit {
         match reader.read_record(&mut record) {
-            Ok(true) => table.push_row(record.iter()),
+            Ok(true) => {
+                table.push_row(record.iter());
+                table.parsed_bytes = reader.position().byte() as usize;
+            }
             Ok(false) => break, // EOF
             Err(_) => break,    // Parse error, stop here
         }
